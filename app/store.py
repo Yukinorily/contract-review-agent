@@ -60,6 +60,34 @@ CREATE TABLE IF NOT EXISTS audit_log (
     payload_json TEXT,
     outcome TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS query_logs (
+    id TEXT PRIMARY KEY,
+    ts TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'demo-user',
+    prompt_version TEXT,
+    question TEXT NOT NULL,
+    mode TEXT,
+    status TEXT,
+    model TEXT,
+    embedding_model TEXT,
+    latency_ms REAL NOT NULL DEFAULT 0,
+    retrieval_ms REAL,
+    generation_ms REAL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cost REAL NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'CNY',
+    steps INTEGER NOT NULL DEFAULT 0,
+    tool_calls INTEGER NOT NULL DEFAULT 0,
+    citations_count INTEGER NOT NULL DEFAULT 0,
+    warning TEXT,
+    feedback TEXT,
+    feedback_comment TEXT,
+    meta_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_query_logs_ts ON query_logs(ts);
+CREATE INDEX IF NOT EXISTS idx_query_logs_kind ON query_logs(kind);
 """
 
 
@@ -521,3 +549,151 @@ def confirm_action(
             "result": result,
             "ticket": ticket,
         }
+
+
+# --------------------------------------------------------------------------
+# v0.4.1 engineering: query logs, token/cost accounting, user feedback, stats
+# --------------------------------------------------------------------------
+
+_QLOG_COLUMNS = (
+    "id", "ts", "kind", "actor", "prompt_version", "question", "mode", "status",
+    "model", "embedding_model", "latency_ms", "retrieval_ms", "generation_ms",
+    "input_tokens", "output_tokens", "cost", "currency", "steps", "tool_calls",
+    "citations_count", "warning", "feedback", "feedback_comment", "meta_json",
+)
+
+
+def insert_query_log(db_path: Path, entry: dict) -> str:
+    log_id = "q_" + uuid.uuid4().hex[:16]
+    values = {
+        "id": log_id,
+        "ts": _iso(_now()),
+        "kind": entry.get("kind") or "rag",
+        "actor": (entry.get("actor") or "demo-user")[:60],
+        "prompt_version": entry.get("prompt_version"),
+        "question": str(entry.get("question") or "")[:500],
+        "mode": entry.get("mode"),
+        "status": entry.get("status"),
+        "model": entry.get("model"),
+        "embedding_model": entry.get("embedding_model"),
+        "latency_ms": float(entry.get("latency_ms") or 0.0),
+        "retrieval_ms": entry.get("retrieval_ms"),
+        "generation_ms": entry.get("generation_ms"),
+        "input_tokens": int(entry.get("input_tokens") or 0),
+        "output_tokens": int(entry.get("output_tokens") or 0),
+        "cost": float(entry.get("cost") or 0.0),
+        "currency": entry.get("currency") or "CNY",
+        "steps": int(entry.get("steps") or 0),
+        "tool_calls": int(entry.get("tool_calls") or 0),
+        "citations_count": int(entry.get("citations_count") or 0),
+        "warning": (str(entry["warning"])[:500] if entry.get("warning") else None),
+        "feedback": None,
+        "feedback_comment": None,
+        "meta_json": json.dumps(entry.get("meta") or {}, ensure_ascii=False),
+    }
+    placeholders = ", ".join("?" for _ in _QLOG_COLUMNS)
+    with connect(db_path) as connection:
+        connection.execute(
+            f"INSERT INTO query_logs ({', '.join(_QLOG_COLUMNS)}) VALUES ({placeholders})",
+            tuple(values[column] for column in _QLOG_COLUMNS),
+        )
+    return log_id
+
+
+def _decode_query_log(row: sqlite3.Row) -> dict:
+    item = dict(row)
+    meta_json = item.pop("meta_json", None)
+    try:
+        item["meta"] = json.loads(meta_json) if meta_json else {}
+    except ValueError:
+        item["meta"] = {}
+    return item
+
+
+def get_query_log(db_path: Path, log_id: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute("SELECT * FROM query_logs WHERE id = ?", (log_id,)).fetchone()
+    return _decode_query_log(row) if row else None
+
+
+def list_query_logs(db_path: Path, limit: int = 20) -> list[dict]:
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT * FROM query_logs ORDER BY ts DESC, id DESC LIMIT ?", (max(1, int(limit)),)
+        ).fetchall()
+    return [_decode_query_log(row) for row in rows]
+
+
+def add_query_feedback(db_path: Path, log_id: str, helpful: bool, comment: str | None = None) -> bool:
+    with connect(db_path) as connection:
+        cursor = connection.execute(
+            "UPDATE query_logs SET feedback = ?, feedback_comment = ? WHERE id = ?",
+            ("up" if helpful else "down", (comment or "").strip()[:500] or None, log_id),
+        )
+        return cursor.rowcount > 0
+
+
+def _percentile(ordered: list[float], ratio: float) -> float:
+    if not ordered:
+        return 0.0
+    if len(ordered) == 1:
+        return ordered[0]
+    position = (len(ordered) - 1) * ratio
+    lower = int(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    fraction = position - lower
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * fraction
+
+
+def query_stats(db_path: Path) -> dict:
+    """Aggregate all recorded RAG/Agent requests for the lightweight ops view."""
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT kind, mode, status, latency_ms, input_tokens, output_tokens, cost, "
+            "citations_count, warning, feedback FROM query_logs"
+        ).fetchall()
+
+    total = len(rows)
+    latencies = sorted(float(row["latency_ms"] or 0.0) for row in rows)
+    by_kind: dict[str, int] = {}
+    by_mode: dict[str, int] = {}
+    by_status: dict[str, int] = {}
+    feedback = {"up": 0, "down": 0}
+    warning_count = 0
+    input_tokens = output_tokens = citations_total = 0
+    cost_total = 0.0
+    for row in rows:
+        by_kind[row["kind"]] = by_kind.get(row["kind"], 0) + 1
+        by_mode[row["mode"] or "unknown"] = by_mode.get(row["mode"] or "unknown", 0) + 1
+        by_status[row["status"] or "unknown"] = by_status.get(row["status"] or "unknown", 0) + 1
+        if row["feedback"] in feedback:
+            feedback[row["feedback"]] += 1
+        if row["warning"]:
+            warning_count += 1
+        input_tokens += int(row["input_tokens"] or 0)
+        output_tokens += int(row["output_tokens"] or 0)
+        cost_total += float(row["cost"] or 0.0)
+        citations_total += int(row["citations_count"] or 0)
+
+    fb_total = feedback["up"] + feedback["down"]
+    return {
+        "total_requests": total,
+        "by_kind": by_kind,
+        "by_mode": by_mode,
+        "by_status": by_status,
+        "latency_ms": {
+            "avg": round(sum(latencies) / total, 1) if total else 0.0,
+            "p50": round(_percentile(latencies, 0.50), 1),
+            "p95": round(_percentile(latencies, 0.95), 1),
+            "max": round(latencies[-1], 1) if latencies else 0.0,
+        },
+        "tokens": {"input": input_tokens, "output": output_tokens},
+        "estimated_cost": round(cost_total, 6),
+        "citations_total": citations_total,
+        "warning_count": warning_count,
+        "feedback": {
+            "up": feedback["up"],
+            "down": feedback["down"],
+            "positive_rate": round(feedback["up"] / fb_total, 3) if fb_total else None,
+        },
+    }

@@ -1,0 +1,46 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-and-eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      # CI stays fully offline: deterministic local embeddings, no LLM/API keys.
+      MVP_EMBEDDING_PROVIDER: local_hash
+      MVP_LLM_API_KEY: ""
+      MVP_EMBEDDING_API_KEY: ""
+      MVP_VECTOR_SCORE_THRESHOLD: ""
+      MVP_BM25_SCORE_THRESHOLD: "2.5"
+      MVP_DB_PATH: ${{ github.workspace }}/data/ci.db
+      MVP_QDRANT_PATH: ${{ github.workspace }}/data/qdrant
+      MVP_QDRANT_COLLECTION: ci_chunks
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run tests
+        run: python -m pytest -q
+
+      - name: Seed sample knowledge base
+        run: python scripts/seed_samples.py
+
+      - name: Retrieval evaluation gate
+        run: >-
+          python scripts/run_eval.py --top-k 3 --gate
+          --min-hit1 0.85 --min-hitk 0.95 --min-mrr 0.90

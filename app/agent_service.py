@@ -19,25 +19,12 @@ from typing import Any, Callable, TypedDict
 import httpx
 from langgraph.graph import END, START, StateGraph
 
-from . import store
+from . import observability, store
 from .config import Settings
 from .embeddings import EmbeddingProvider
+from .prompts import AGENT_SYSTEM_PROMPT as SYSTEM_PROMPT
 from .query_service import retrieve, run_query
 from .vector_store import QdrantVectorStore
-
-SYSTEM_PROMPT = """你是企业研发与质量团队的智能助手，只能通过工具返回的信息回答和行动。
-
-可用工具：
-- search_knowledge：检索企业内部制度、流程与知识库（回答制度/流程问题前必须先调用）。
-- get_ticket：按工单号查询工单详情，例如 INC-1001。
-- create_ticket：创建新工单（写操作）。该工具不会立即生效，系统会暂停并请用户人工确认；确认前不得声称已经创建成功。
-
-规则：
-1. 不得编造制度内容或工单信息；工具没有返回就说没有找到。
-2. 引用知识库资料时，在对应结论后用工具返回的编号标注来源，例如 [1]。
-3. 用户要创建工单时调用 create_ticket，不要只在文字里说“已创建”；缺少标题或问题描述时先向用户询问。
-4. 工单优先级：核心业务不可用 P1，部分功能受影响 P2，咨询或低影响 P3。
-5. 回答简洁、用中文。"""
 
 TOOL_SCHEMAS: list[dict] = [
     {
@@ -106,6 +93,9 @@ class AgentState(TypedDict, total=False):
     answer: str
     status: str
     warning: str | None
+    input_tokens: int
+    output_tokens: int
+    llm_calls: int
 
 
 def _normalize_ticket_args(args: dict) -> dict:
@@ -150,11 +140,20 @@ def call_llm_with_tools(settings: Settings, messages: list[dict]) -> dict:
         detail = response.text[:200].replace("\n", " ").strip()
         raise RuntimeError(f"Agent LLM 返回 {response.status_code}：{detail}")
     try:
-        message = response.json()["choices"][0]["message"]
+        payload = response.json()
+        message = payload["choices"][0]["message"]
     except (ValueError, KeyError, IndexError, TypeError) as exc:
         raise RuntimeError("Agent LLM 响应格式异常") from exc
 
-    result: dict[str, Any] = {"role": "assistant", "content": message.get("content") or ""}
+    usage = payload.get("usage") or {}
+    result: dict[str, Any] = {
+        "role": "assistant",
+        "content": message.get("content") or "",
+        "usage": {
+            "input_tokens": int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0),
+            "output_tokens": int(usage.get("completion_tokens") or usage.get("output_tokens") or 0),
+        },
+    }
     raw_tool_calls = message.get("tool_calls") or []
     if raw_tool_calls:
         normalized = []
@@ -235,6 +234,10 @@ def build_agent_graph(
             }
         messages = list(state.get("messages", []))
         response = chat_fn(messages)
+        usage = response.get("usage") or {}
+        input_tokens = int(state.get("input_tokens", 0)) + int(usage.get("input_tokens") or 0)
+        output_tokens = int(state.get("output_tokens", 0)) + int(usage.get("output_tokens") or 0)
+        llm_calls = int(state.get("llm_calls", 0)) + 1
         assistant_message: dict[str, Any] = {
             "role": "assistant",
             "content": response.get("content") or "",
@@ -242,7 +245,13 @@ def build_agent_graph(
         if response.get("tool_calls"):
             assistant_message["tool_calls"] = response["tool_calls"]
         messages.append(assistant_message)
-        update: AgentState = {"messages": messages, "steps": steps + 1}
+        update: AgentState = {
+            "messages": messages,
+            "steps": steps + 1,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "llm_calls": llm_calls,
+        }
         if not response.get("tool_calls"):
             answer = (response.get("content") or "").strip()
             update.update({"answer": answer or "（模型没有返回文本内容）", "status": "answered"})
@@ -434,7 +443,8 @@ def _fallback_rag(
     message: str,
     reason: str,
 ) -> dict:
-    result = dict(run_query(settings, provider, vector_store, message, None))
+    # record=False: run_agent records ONE agent log (not a separate rag log)
+    result = dict(run_query(settings, provider, vector_store, message, None, record=False))
     warning = reason
     if result.get("warning"):
         warning = f"{reason}；{result['warning']}"
@@ -449,9 +459,51 @@ def _fallback_rag(
             "pending_confirmation": None,
             "agent": True,
             "warning": warning,
+            "llm_calls": 1 if result.get("input_tokens") else 0,
         }
     )
     return result
+
+
+def _record_agent_log(
+    settings: Settings,
+    provider: EmbeddingProvider,
+    actor: str,
+    message: str,
+    result: dict,
+    *,
+    extra_meta: dict | None = None,
+) -> None:
+    meta = {
+        "tools": [entry.get("tool") for entry in (result.get("tool_trace") or [])],
+        "llm_calls": result.get("llm_calls", 0),
+        "tool_calls_used": result.get("tool_calls_used", 0),
+    }
+    if result.get("retrieval"):
+        meta["retrieval"] = result["retrieval"]
+    if extra_meta:
+        meta.update(extra_meta)
+    log_info = observability.record_query(
+        settings,
+        kind="agent",
+        actor=actor,
+        question=message,
+        mode=result.get("mode"),
+        status=result.get("status"),
+        model=result.get("model"),
+        embedding_model=provider.model,
+        latency_ms=result.get("latency_ms", 0.0),
+        retrieval_ms=result.get("retrieval_ms"),
+        generation_ms=result.get("generation_ms"),
+        input_tokens=result.get("input_tokens", 0),
+        output_tokens=result.get("output_tokens", 0),
+        steps=int(result.get("steps") or 0),
+        tool_calls=int(result.get("tool_calls_used") or 0),
+        citations_count=len(result.get("citations") or []),
+        warning=result.get("warning"),
+        meta=meta,
+    )
+    result.update(log_info)
 
 
 def run_agent(
@@ -487,6 +539,9 @@ def run_agent(
             {"message": message[:200], "status": "fallback_rag", "reason": "llm_not_configured"},
             "fallback_rag",
         )
+        _record_agent_log(
+            settings, provider, actor, message, result, extra_meta={"fallback_reason": "llm_not_configured"}
+        )
         return result
 
     chat = chat_fn or (lambda messages: call_llm_with_tools(settings, messages))
@@ -504,6 +559,9 @@ def run_agent(
         "answer": "",
         "status": "running",
         "warning": None,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "llm_calls": 0,
     }
     try:
         final_state = graph.invoke(initial, config={"recursion_limit": settings.agent_max_steps * 3 + 8})
@@ -522,6 +580,14 @@ def run_agent(
             "agent_chat",
             {"message": message[:200], "status": "fallback_rag", "error": type(exc).__name__},
             "fallback_rag",
+        )
+        _record_agent_log(
+            settings,
+            provider,
+            actor,
+            message,
+            result,
+            extra_meta={"fallback_reason": "llm_error", "error": type(exc).__name__},
         )
         return result
 
@@ -548,6 +614,9 @@ def run_agent(
         "latency_ms": elapsed(),
         "agent": True,
         "top_k": None,
+        "input_tokens": int(final_state.get("input_tokens", 0)),
+        "output_tokens": int(final_state.get("output_tokens", 0)),
+        "llm_calls": int(final_state.get("llm_calls", 0)),
     }
     store.audit(
         settings.db_path,
@@ -561,5 +630,13 @@ def run_agent(
             "confirmation_id": (pending or {}).get("id"),
         },
         status,
+    )
+    _record_agent_log(
+        settings,
+        provider,
+        actor,
+        message,
+        result,
+        extra_meta={"confirmation_id": (pending or {}).get("id")},
     )
     return result

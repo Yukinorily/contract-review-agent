@@ -1,14 +1,13 @@
 # 当前项目 vs JD 差距分析
 
 > 对照对象：用户提供的「AI 应用开发工程师」JD
-> 项目状态：`mvp/` v0.4（2026-12-15 更新，含 LangGraph Agent）
-> 当前实测状态（2026-12-15 晚更新）：已用 DashScope 实测 `text-embedding-v4`（1024 维）+ `qwen-plus`（RAG 与 Agent）；LangGraph 1.3.3 Agent 实测查工单 / 知识检索带引用 / 创建工单人工确认；34 个 pytest 通过；13 条合成题评测 13/13（阈值 向量 0.55 / BM25 2.5）；本机 8001 服务可运行。评测与工单数据仍仅基于 5 篇样例文档与 SQLite 示例工单。
-> 结论口径：本文件只把**已实现且有验证依据**的能力算作"已具备"；未配置真实 Key/未实测的只算"代码已写、未验收"。
+> 项目状态：`mvp/` v0.4.1（2026-12-16 更新：LangGraph Agent + 工程化/可观测性）
+> 当前实测状态（2026-12-16）：DashScope `text-embedding-v4`（1024 维）+ `qwen-plus` 实测；LangGraph 1.3.3 Agent 实测查工单 / 知识检索带引用 / 创建工单人工确认；**38 个 pytest 通过**；评测扩到 **30 条**合成题，真实 Embedding 与离线 `local_hash` 均 30/30（hit@1/hit@3 100%，MRR 1.000，`--gate` PASS）；请求日志/token/费用估算/反馈/Prompt 版本已落库；Git 已初始化、CI workflow 已写（未在 GitHub 实际运行）；本机 8001 服务可运行。评测与工单数据仍仅基于 5 篇样例文档与 SQLite 示例工单。
 
 ## 一句话结论
 
-当前项目是一个**结构清楚、带测试的 RAG 知识库 + LangGraph Agent MVP**，证明了 FastAPI、混合检索、向量库、工具调用与人工确认的基本工程能力；
-但距离 JD 描述的"能把业务问题做成企业级 AI 应用、从 PoC 推到实际使用"还有明显差距：Agent 仍是单轮 + Mock 工具，权限/安全治理缺失，评测与阈值只在小样例上校准，部署/CI/监控成本未完成，也没有真实业务与用户证据。
+当前项目是一个**结构清楚、带测试、可观测的 RAG 知识库 + LangGraph Agent MVP**，证明了 FastAPI、混合检索、向量库、工具调用与人工确认，以及 Git/CI 配置、评测门禁、日志与成本统计的基本工程能力；
+但距离 JD 的"企业级落地"仍有明显差距：Agent 是单轮 + Mock 工具、权限/安全治理基本空白、CI 未在远端跑过、Docker 未实测、Ragas/Langfuse 等评估与追踪未接；最关键的是没有真实业务语料、真实用户与采用指标。
 
 ## 一、逐项对照
 
@@ -56,15 +55,15 @@
 
 | JD 要求 | 当前项目 | 判定 | 差距 |
 |---|---|---|---|
-| Python / FastAPI / REST API | FastAPI + REST + 配置/模块拆分；RAG/Agent/确认/工单/审计接口；34 个测试 | 🟢 已具备（基础） | 缺更强分层、异步、依赖管理；外部系统集成仍是 mock |
-| Git | 当前 `mvp/` **不是 git 仓库**，无提交历史、无分支/PR 流程 | 🔴 缺失 | 需 `git init` 并形成有意义的提交历史；JD 明确列出 Git |
-| Docker | 有 Dockerfile / docker-compose.yml，但本机无 Docker，**未构建验证** | 🟡 部分 | 需真实 `docker compose up` 验证，并编排 Qdrant/Postgres/Redis（当前 compose 未含独立 Qdrant） |
-| 测试 | 34 个 pytest 通过（解析、切块、检索、Embedding stub HTTP、API、8 个 Agent 测试：工具/确认/幂等/过期/限额/降级） | 🟢 基本 | 无真实外部系统集成测试、无负载/性能测试、无回归评测 CI |
-| 部署 / CI/CD | 无 CI 配置、无部署脚本验证 | 🔴 缺失 | 无 GitHub Actions、无镜像构建、无环境配置管理 |
-| 监控 | 有 `latency_ms`、健康检查、检索分数；无 tracing/metrics | 🟡 部分 | 无 Langfuse/OpenTelemetry、无失败分类、无看板 |
-| 成本 / 性能 | 无 token/费用统计、无预算、无缓存/限流 | 🔴 缺失 | JD 明确提到成本、响应速度；需要 LiteLLM 或自记 token/费用 |
-| 可解释性 | 引用片段 + BM25/向量/RRF 分数 + Agent 工具调用轨迹 + 审计记录 | 🟢 有基础 | 无检索/排序归因报告、无"为何拒答"的结构化解释 |
-| 用户体验 | 单页原生界面；Agent/RAG 模式切换、工具轨迹、待确认卡片（确认/取消） | 🟢 基础 | 无流式输出、多轮会话、反馈按钮（赞/踩/纠错）、加载与错误态细节 |
+| Python / FastAPI / REST API | FastAPI + REST + 配置/模块拆分；RAG/Agent/确认/工单/审计/logs/stats/feedback 接口；38 个测试 | 🟢 已具备（基础） | 缺异步与更强分层；外部系统集成仍是 mock |
+| Git | 已 `git init`（`main` 分支）并有基线/工程化提交；`.env`、`data/` 已忽略 | 🟡 部分 | 仅本地仓库，无远端、无 PR/分支协作历史 |
+| Docker | 有 Dockerfile / docker-compose.yml / `.dockerignore`，但本机无 Docker，**未构建验证** | 🟡 部分 | 需真实 `docker compose up` 验证，并编排 Qdrant/Postgres/Redis（当前 compose 未含独立 Qdrant） |
+| 测试 | 38 个 pytest 通过（含 8 个 Agent、4 个可观测性测试：日志/token 成本/反馈/stats/prompt 版本） | 🟢 基本 | 无真实外部系统集成测试、无负载/性能测试 |
+| 部署 / CI/CD | 有 `.github/workflows/ci.yml`：pytest → seed → `run_eval --gate`（离线 local_hash）；本地等价命令已跑通 | 🟡 部分 | **workflow 未 push 到 GitHub 实际运行**；无部署脚本/镜像构建验证 |
+| 监控 | `query_logs` + `/api/logs` + `/api/stats`：延迟 avg/p50/p95、模式/状态分布、tokens、费用估算、warning、反馈；界面运行指标 | 🟡 部分 | 无 Langfuse/OpenTelemetry、告警、看板、日志保留与脱敏；query_logs 未保存完整检索 chunk 列表 |
+| 成本 / 性能 | 统计 Chat/Agent 真实 token（含 Agent 多步累计），可按配置单价估算费用；有响应延迟拆分 | 🟡 部分 | Embedding token 未入账；单价默认 0；无预算/缓存/限流/LiteLLM 网关；未做负载测试 |
+| 可解释性 | 引用片段 + BM25/向量/RRF 分数 + Agent 工具轨迹 + 审计 + 请求日志 | 🟢 有基础 | 无检索/排序归因报告、无"为何拒答"的结构化解释 |
+| 用户体验 | 单页原生界面；Agent/RAG 切换、工具轨迹、确认卡片、**每答"有用/没用"反馈**、顶部运行指标 | 🟢 基础 | 无流式输出、多轮会话、纠错/评论输入、加载与错误态细节 |
 | 流式/异步任务 | 全部同步；入库同步执行 | 🔴 缺失 | 大文件/批量导入阻塞；无 SSE、无任务队列 |
 
 ### 6. 安全、合规与 AI Governance
@@ -73,7 +72,7 @@
 |---|---|---|---|
 | 认证鉴权 / 多租户 | 无登录、无权限 | 🔴 缺失 | 任何人可访问所有 API 与文档 |
 | 权限过滤 | 无；检索没有 doc-level ACL | 🔴 缺失 | 应在 Qdrant payload filter + SQLite 元数据层做部门/密级过滤 |
-| 审计日志 | `audit_log` 记录 `agent_chat` / `propose_create_ticket` / `create_ticket` / `confirm_action`；`GET /api/audit` | 🟡 部分 | 无完整 query/检索 chunk 审计（`query_logs` 未建）、无集中/不可篡改日志；actor 由请求传入无鉴权 |
+| 审计日志 | `audit_log` 记录 `agent_chat` / `propose_create_ticket` / `create_ticket` / `confirm_action` / `query_feedback`；`query_logs` 记录每次问答/Agent 请求；`/api/audit`、`/api/logs` | 🟡 部分 | 无鉴权身份（actor 由请求传入）、无集中/不可篡改日志、日志保留/脱敏策略缺失、检索 chunk 列表未完整留痕 |
 | 数据安全/Gov | 只有 `.env` 不入库（文档约定） | 🔴 缺失 | 无密钥托管、敏感信息脱敏、数据保留/删除策略、模型/数据合规说明 |
 | AI 输出安全 | 有工具参数校验、写操作人工确认、Prompt 基本约束 | 🟡 部分 | 无系统化输入/输出护栏、Prompt 注入测试、越权测试、工具最小权限 |
 | 架构/IT/网安协作 | 无对接材料 | 🔴 缺失 | 在面试中需用权限、审计、数据流图说明如何协作；代码中目前没有对应抓手 |
@@ -101,9 +100,10 @@ LangGraph + 3 个工具 + 人工确认/幂等/审计已用 `qwen-plus` 实测，
 已有 `audit_log` 与写操作人工确认，但无鉴权/RBAC、无文档级权限过滤、无工具级授权、`actor` 由请求体传入，也没有系统化 Prompt 注入/越权测试、PII 脱敏与限流。
 → 加登录与角色、文档部门/密级 Qdrant payload 过滤（召回阶段）、工具最小权限令牌、完整 query/tool 审计（`query_logs`）、输入输出护栏与注入/越权用例。
 
-### 4. 工程化不完整：无 Git、无 CI、Docker 未验证、无监控/成本
-JD 明确列出 Git/Docker、部署监控、成本与速度。当前项目无 Git 历史、无 `.github`、Docker 配置未运行过、没有 tracing 与 token 计费。
-→ `git init` 并整理提交历史；写 GitHub Actions 跑 pytest + 评测门槛；真实跑通 `docker compose up`（API + Qdrant + Postgres + Redis）；接入 Langfuse/LiteLLM 记录 trace、延迟、token、费用。
+### 4. 工程化有起色，但仍未形成完整交付/观测闭环
+v0.4.1 已补：Git 初始化 + 分支/提交、CI workflow（离线 pytest + 30 题评测门禁）、`query_logs`/`/api/logs`/`/api/stats`、真实 token 统计与可配置费用估算、用户反馈、Prompt 版本化。
+仍缺：**Actions 未在 GitHub 实际运行、Docker 未实测、无部署流程**；未接 Langfuse/OTel 与告警；未接 Ragas/DeepEval；无 Embedding token 计费、缓存、限流、异步队列或负载测试；日志无保留/脱敏。
+→ push 到 GitHub 让 CI 真跑；实测 `docker compose up`；接 Langfuse/OTel 与 Ragas/DeepEval；补缓存/限流/异步入库与价格配置，再做一次小规模负载测试。
 
 ### 5. 没有真实业务落地证据
 当前文档是虚构制度；没有真实用户、没有反馈迭代、没有采用指标。JD 要求"从 PoC 到实际使用"。
@@ -111,16 +111,16 @@ JD 明确列出 Git/Docker、部署监控、成本与速度。当前项目无 Gi
 
 ## 三、建议补齐顺序（与 ROADMAP 对齐）
 
-1. **已验收真实模型（2026-12-15）**：`text-embedding-v4` + `qwen-plus` 跑通；下一步把评测集扩到 30–50 条以上、在真实语料上重标向量/BM25 阈值，再谈优化收益。
-2. **Agent 骨架已完成（v0.4，2026-12-15）**：LangGraph + 3 工具 + 人工确认 + 最大步数 + 审计，`qwen-plus` 实测；下一步接真实系统 API、多轮/checkpoint 与工具级权限。
-3. **补权限与安全最小闭环**：登录、部门/密级 ACL、Qdrant 过滤、审计、护栏、越权用例测试。
-4. **补可观测与部署**：Langfuse tracing、token/费用统计、流式输出、异步入库；Git + CI + 实测 Docker Compose。
+1. **真实模型与评测已验收（2026-12-16）**：`text-embedding-v4` + `qwen-plus` 跑通；评测扩到 30 题（真实/离线均 30/30，门禁通过）。下一步换成真实业务语料、扩到 50+ 并补无答案/越权/多轮题，重标阈值。
+2. **Agent 骨架已完成（v0.4）**：LangGraph + 3 工具 + 人工确认 + 最大步数 + 审计，`qwen-plus` 实测；下一步接真实系统 API、多轮/checkpoint 与工具级权限。
+3. **补权限与安全最小闭环**：登录、部门/密级 ACL、Qdrant 过滤、工具授权、完整审计、护栏、越权用例测试。
+4. **工程化继续（v0.4.1 已补 Git/CI 配置/日志/token/费用/反馈/Prompt 版本/评测门禁）**：push 触发真实 Actions、实测 Docker Compose、接 Langfuse/OTel 与 Ragas/DeepEval、补缓存/限流/异步入库与 Embedding 计费。
 5. **业务试点与作品集材料**：3–5 位真实用户、反馈记录、评测报告、架构图、ADR（为什么选混合检索/为何召回阶段做权限/Agent 如何防失控）。
 6. **再补 RAG 深度**：Rerank、Query 改写、Docling 复杂解析、文档版本替换；每项用评测对比证明收益。
 
 ## 四、诚实边界
 
-- 本文不把"写了但未实测"算成已具备：DashScope Embedding/LLM 与 LangGraph Agent 已用真实服务验证（**仅 5 篇样例语料与 SQLite 示例工单**）；远程 Qdrant、Docker 仍未用真实服务验证；Rerank、鉴权/RBAC、真实系统集成、多轮记忆/checkpoint 尚未实现。
-- 13/13 只说明样例链路没坏，不代表真实语料效果；换语料需重新评测并校准阈值（0.55 / 2.5 为样例校准值）。
+- 本文不把"写了但未实测"算成已具备：DashScope Embedding/LLM 与 LangGraph Agent 已用真实服务验证（**仅 5 篇样例语料与 SQLite 示例工单**）；v0.4.1 的日志/token/费用公式/反馈/评测门禁已本地实测，但 **GitHub Actions 未在 GitHub 实际运行、远程 Qdrant 与 Docker 未实测**；Rerank、鉴权/RBAC、真实系统集成、多轮记忆/checkpoint、Langfuse/Ragas 尚未实现。
+- 30/30 只说明样例链路没坏，不代表真实语料效果；换语料需重新评测并校准阈值（0.55 / 2.5 与门禁阈值均为样例设定）；费用预估默认单价为 0，不代表真实账单。
 - 作品集里不要写"已上线/已规模化/提升 X%"之类没有数据支撑的表述；真实使用数据需要真实用户试点产生。
 - 学历、2 年以上开发经验、英语沟通等资格项需要由个人经历回答，代码项目只能作为加分佐证。

@@ -6,12 +6,7 @@ import re
 import httpx
 
 from .config import Settings
-
-SYSTEM_PROMPT = (
-    "你是企业知识库助手。只能根据提供的资料回答问题，不得编造资料中没有的信息。"
-    "每个关键结论后用 [编号] 标注来源。资料不足以回答时，明确说“根据现有资料无法确定”，"
-    "并说明缺少什么信息。回答简洁、条理清楚，使用中文。"
-)
+from .prompts import RAG_SYSTEM_PROMPT
 
 
 def _location(hit: dict) -> str:
@@ -29,9 +24,9 @@ def build_context(hits: list[dict]) -> str:
     )
 
 
-def _call_llm(settings: Settings, question: str, hits: list[dict]) -> str:
+def _call_llm(settings: Settings, question: str, hits: list[dict]) -> tuple[str, dict]:
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": RAG_SYSTEM_PROMPT},
         {"role": "user", "content": f"资料：\n{build_context(hits)}\n\n问题：{question}"},
     ]
     response = httpx.post(
@@ -52,7 +47,12 @@ def _call_llm(settings: Settings, question: str, hits: list[dict]) -> str:
     content = payload["choices"][0]["message"]["content"]
     if not isinstance(content, str) or not content.strip():
         raise ValueError("LLM 返回了空内容")
-    return content.strip()
+    usage = payload.get("usage") or {}
+    tokens = {
+        "input_tokens": int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0),
+        "output_tokens": int(usage.get("completion_tokens") or usage.get("output_tokens") or 0),
+    }
+    return content.strip(), tokens
 
 
 def _extractive_answer(hits: list[dict]) -> str:
@@ -73,8 +73,15 @@ def generate_answer(question: str, hits: list[dict], settings: Settings) -> dict
     warning: str | None = None
     if settings.llm_enabled:
         try:
-            answer = _call_llm(settings, question, hits)
-            return {"answer": answer, "mode": "llm", "model": settings.llm_model, "warning": None}
+            answer, tokens = _call_llm(settings, question, hits)
+            return {
+                "answer": answer,
+                "mode": "llm",
+                "model": settings.llm_model,
+                "warning": None,
+                "input_tokens": tokens["input_tokens"],
+                "output_tokens": tokens["output_tokens"],
+            }
         except Exception as exc:  # noqa: BLE001 - degrade gracefully to offline mode
             warning = f"LLM 调用失败，已切换为离线片段模式：{type(exc).__name__}: {str(exc)[:160]}"
 
@@ -83,4 +90,6 @@ def generate_answer(question: str, hits: list[dict], settings: Settings) -> dict
         "mode": "offline_extractive",
         "model": None,
         "warning": warning,
+        "input_tokens": 0,
+        "output_tokens": 0,
     }

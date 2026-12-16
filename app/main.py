@@ -8,7 +8,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import store
+from . import observability, store
 from .agent_service import run_agent
 from .config import Settings
 from .embeddings import EmbeddingError, build_embedding_provider
@@ -23,6 +23,13 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 class QueryRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=1000)
     top_k: int | None = Field(default=None, ge=1, le=10)
+    actor: str | None = Field(default=None, max_length=60)
+
+
+class FeedbackRequest(BaseModel):
+    helpful: bool
+    comment: str | None = Field(default=None, max_length=500)
+    actor: str | None = Field(default=None, max_length=60)
 
 
 class AgentChatRequest(BaseModel):
@@ -54,8 +61,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="企业知识库助手 MVP",
-        description="RAG 知识库 + LangGraph Agent MVP v0.4：Qdrant 向量 + BM25 混合检索、带引用回答、工具调用与写操作人工确认。",
-        version="0.4.0",
+        description="RAG 知识库 + LangGraph Agent MVP v0.4.1：Qdrant 向量 + BM25、工具调用与人工确认、请求日志/反馈/成本估算、评测门禁。",
+        version="0.4.1",
     )
     app.state.settings = settings
     app.state.provider = provider
@@ -81,9 +88,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         status = index_status(settings, provider, vector_store)
         return {
             "status": "ok",
-            "version": "0.4.0",
+            "version": "0.4.1",
             "llm_configured": settings.llm_enabled,
             "llm_model": settings.llm_model if settings.llm_enabled else None,
+            "prompt_version": observability.active_prompt_version(settings),
+            "observability": {
+                "query_logs": "sqlite",
+                "feedback": "enabled",
+                "cost_tracking": {
+                    "currency": settings.cost_currency,
+                    "priced": bool(
+                        settings.llm_price_input_per_1m > 0 or settings.llm_price_output_per_1m > 0
+                    ),
+                },
+            },
             "agent": {
                 "framework": "langgraph",
                 "llm_enabled": settings.llm_enabled,
@@ -158,7 +176,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         question = payload.question.strip()
         if not question:
             raise HTTPException(status_code=422, detail="问题不能为空")
-        return run_query(settings, provider, vector_store, question, payload.top_k)
+        return run_query(
+            settings,
+            provider,
+            vector_store,
+            question,
+            payload.top_k,
+            actor=payload.actor or "demo-user",
+        )
+
+    @app.get("/api/logs")
+    def list_logs(limit: int = 20) -> dict:
+        return {"logs": observability.recent_logs(settings, max(1, min(limit, 200)))}
+
+    @app.get("/api/stats")
+    def get_stats() -> dict:
+        return observability.stats(settings)
+
+    @app.post("/api/logs/{log_id}/feedback")
+    def submit_feedback(log_id: str, payload: FeedbackRequest) -> dict:
+        updated = store.add_query_feedback(settings.db_path, log_id, payload.helpful, payload.comment)
+        if not updated:
+            raise HTTPException(status_code=404, detail="请求日志不存在")
+        store.audit(
+            settings.db_path,
+            (payload.actor or "demo-user").strip()[:60] or "demo-user",
+            "query_feedback",
+            {"log_id": log_id, "helpful": payload.helpful},
+            "up" if payload.helpful else "down",
+        )
+        return {
+            "ok": True,
+            "id": log_id,
+            "feedback": "up" if payload.helpful else "down",
+        }
 
     @app.post("/api/agent/chat")
     def agent_chat(payload: AgentChatRequest) -> dict:

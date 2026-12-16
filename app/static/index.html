@@ -115,6 +115,11 @@
     .btn.small { padding: 5px 12px; font-size: 12px; }
     .btn.neutral { background: var(--panel); color: var(--text); border: 1px solid var(--border); }
     .pending-status { font-size: 12px; color: var(--muted); }
+    .feedback { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; }
+    .fb-btn { border: 1px solid var(--border); background: var(--panel); color: var(--muted); border-radius: 6px; padding: 1px 6px; font-size: 11px; cursor: pointer; }
+    .fb-btn:hover { border-color: var(--brand); color: var(--brand); }
+    .fb-btn:disabled { opacity: .5; cursor: default; }
+    .fb-state { font-size: 11px; color: var(--muted); }
     .footnote { font-size: 11px; color: var(--muted); text-align: center; }
     @media (max-width: 900px) {
       .app { height: auto; min-height: 100vh; padding: 12px; }
@@ -132,7 +137,7 @@
         <div class="logo">KB</div>
         <div>
           <h1>企业知识库助手</h1>
-          <div class="subtitle">Agent + RAG MVP v0.4 · LangGraph 工具调用（写操作人工确认）+ Qdrant 混合检索</div>
+          <div class="subtitle">Agent + RAG MVP v0.4.1 · LangGraph 工具调用 + Qdrant 混合检索 + 请求日志/反馈/成本估算</div>
         </div>
       </div>
       <div id="statusPill" class="status"><span class="dot"></span><span id="statusText">连接中…</span></div>
@@ -168,6 +173,7 @@
             <div class="meta">Agent：search_knowledge / get_ticket / create_ticket（写操作需确认） · 检索：BM25 + Qdrant</div>
             <div id="retrievalMeta" class="meta"></div>
             <div id="embedWarn" class="meta" style="color:#9a5b00"></div>
+            <div id="opsMeta" class="meta"></div>
           </div>
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             <div class="mode-switch" id="modeSwitch">
@@ -184,7 +190,7 @@
         </div>
       </main>
     </div>
-    <div class="footnote">MVP 0.4 · LangGraph Agent + Qdrant + SQLite · 写操作必须人工确认并记录审计</div>
+    <div class="footnote">MVP 0.4.1 · LangGraph Agent + Qdrant + SQLite · 写操作需人工确认；请求日志/反馈/成本估算本机留存</div>
   </div>
 
   <script>
@@ -314,6 +320,9 @@
       const pendingHtml = pending ? renderPendingCard(pending) : "";
       const toolsHtml = renderToolTrace(payload.tool_trace);
       const topk = payload.top_k ? `<span>top_k = ${payload.top_k}</span>` : "";
+      const feedbackHtml = payload.log_id
+        ? `<span class="feedback" data-log="${escapeHtml(payload.log_id)}"><button class="fb-btn" data-fb="up">有用</button><button class="fb-btn" data-fb="down">没用</button><span class="fb-state"></span></span>`
+        : "";
       msg.innerHTML = `
         <div class="avatar">${payload.agent ? "AG" : "AI"}</div>
         <div class="bubble">
@@ -321,7 +330,7 @@
           ${warning}
           ${toolsHtml}
           ${pendingHtml}
-          <div class="msg-meta"><span>${escapeHtml(modeLabel)}</span><span>${payload.latency_ms} ms</span>${topk}</div>
+          <div class="msg-meta"><span>${escapeHtml(modeLabel)}</span><span>${payload.latency_ms} ms</span>${topk}${feedbackHtml}</div>
           ${renderCitations(payload.citations)}
         </div>`;
       box.appendChild(msg);
@@ -363,7 +372,7 @@
           result = await api("/api/query", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ question: text }),
+            body: JSON.stringify({ question: text, actor: "demo-user" }),
           });
         }
         appendMessage("assistant", result);
@@ -371,7 +380,50 @@
         appendMessage("assistant", { answer: `请求出错：${error.message}`, mode: "error", latency_ms: 0, citations: [] });
       } finally {
         setBusy(false);
+        loadStats();
         $("question").focus();
+      }
+    }
+
+    async function submitFeedback(logId, helpful, container) {
+      if (!container) return;
+      container.querySelectorAll(".fb-btn").forEach((btn) => { btn.disabled = true; });
+      const stateEl = container.querySelector(".fb-state");
+      try {
+        const result = await api(`/api/logs/${encodeURIComponent(logId)}/feedback`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ helpful: helpful, actor: "demo-user" }),
+        });
+        if (stateEl) stateEl.textContent = result.feedback === "up" ? "已记录：有用" : "已记录：没用";
+        loadStats();
+      } catch (error) {
+        if (stateEl) stateEl.textContent = `提交失败：${error.message}`;
+        container.querySelectorAll(".fb-btn").forEach((btn) => { btn.disabled = false; });
+      }
+    }
+
+    async function loadStats() {
+      try {
+        const data = await api("/api/stats");
+        if (!data.total_requests) {
+          $("opsMeta").textContent = "运行指标：暂无请求记录";
+          return;
+        }
+        const lat = data.latency_ms || {};
+        const tokens = data.tokens || {};
+        const fb = data.feedback || {};
+        const parts = [
+          `请求 ${data.total_requests}`,
+          `平均 ${lat.avg ?? 0} ms`,
+          `P95 ${lat.p95 ?? 0} ms`,
+          `tokens ${tokens.input ?? 0}→${tokens.output ?? 0}`,
+        ];
+        if (data.estimated_cost) parts.push(`估算费用 ${data.estimated_cost} ${data.currency || ""}`.trim());
+        if ((fb.up || 0) + (fb.down || 0) > 0) parts.push(`有用 ${fb.up}/没用 ${fb.down}`);
+        $("opsMeta").textContent = `运行指标：${parts.join(" · ")}${data.pricing_configured ? "" : "（未配置单价，费用未计价）"}`;
+      } catch (_) {
+        $("opsMeta").textContent = "";
       }
     }
 
@@ -508,7 +560,7 @@
     document.addEventListener("DOMContentLoaded", async () => {
       renderWelcome();
       try {
-        await Promise.all([loadHealth(), loadDocuments()]);
+        await Promise.all([loadHealth(), loadDocuments(), loadStats()]);
       } catch (error) {
         $("statusText").textContent = `后端连接失败：${error.message}`;
       }
@@ -558,6 +610,12 @@
         if (confirmBtn) {
           const card = confirmBtn.closest(".pending-card");
           if (card) confirmPending(card.dataset.pending, confirmBtn.dataset.confirm === "yes", card);
+          return;
+        }
+        const fbBtn = event.target.closest("[data-fb]");
+        if (fbBtn) {
+          const container = fbBtn.closest(".feedback");
+          if (container) submitFeedback(container.dataset.log, fbBtn.dataset.fb === "up", container);
           return;
         }
         const ref = event.target.closest(".cite-ref");

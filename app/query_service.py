@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import time
 
-from . import store
+from . import observability, store
 from .config import Settings
 from .embeddings import EmbeddingError, EmbeddingProvider, default_vector_threshold
 from .generation import generate_answer
@@ -76,11 +76,18 @@ def run_query(
     vector_store: QdrantVectorStore,
     question: str,
     top_k: int | None = None,
+    *,
+    actor: str = "demo-user",
+    record: bool = True,
 ) -> dict:
     started = time.perf_counter()
     question = question.strip()
+    actor = (actor or "demo-user").strip()[:60] or "demo-user"
     top_k = min(top_k or settings.default_top_k, settings.max_top_k)
+
+    retrieval_started = time.perf_counter()
     retrieval = retrieve(settings, provider, vector_store, question, top_k)
+    retrieval_ms = round((time.perf_counter() - retrieval_started) * 1000, 1)
 
     retrieval_info = {
         "mode": "hybrid_rrf_qdrant",
@@ -91,62 +98,106 @@ def run_query(
         "min_bm25_score": retrieval["bm25_threshold"],
     }
 
-    def elapsed_ms() -> float:
-        return round((time.perf_counter() - started) * 1000, 1)
+    generation_ms: float | None = None
+    input_tokens = 0
+    output_tokens = 0
+    citations: list[dict] = []
 
     if retrieval["status"] == "no_documents":
-        return {
+        result = {
             "question": question,
             "answer": "知识库还是空的，请先在左侧上传文档（支持 TXT / Markdown / PDF / DOCX）。",
             "mode": "no_documents",
             "model": None,
             "warning": retrieval["warning"],
             "citations": [],
-            "latency_ms": elapsed_ms(),
             "retrieval": retrieval_info,
             "top_k": top_k,
         }
-
-    if retrieval["status"] == "no_answer":
-        return {
+        status_field = "no_documents"
+    elif retrieval["status"] == "no_answer":
+        result = {
             "question": question,
             "answer": "没有在知识库中检索到相关内容。可以换个关键词，或确认相关文档已经上传。",
             "mode": "no_answer",
             "model": None,
             "warning": retrieval["warning"],
             "citations": [],
-            "latency_ms": elapsed_ms(),
             "retrieval": retrieval_info,
             "top_k": top_k,
         }
-
-    hits = retrieval["hits"]
-    result = generate_answer(question, hits, settings)
-    citations = [
-        {
-            "n": number,
-            "chunk_id": hit["id"],
-            "doc_id": hit["doc_id"],
-            "filename": hit["filename"],
-            "page": hit.get("page"),
-            "section": hit.get("section"),
-            "chunk_index": hit["chunk_index"],
-            "content": hit["content"],
-            "bm25_score": hit["bm25_score"],
-            "vector_score": hit["vector_score"],
-            "rrf_score": hit["rrf_score"],
+        status_field = "no_answer"
+    else:
+        hits = retrieval["hits"]
+        generation_started = time.perf_counter()
+        generated = generate_answer(question, hits, settings)
+        generation_ms = round((time.perf_counter() - generation_started) * 1000, 1)
+        input_tokens = int(generated.get("input_tokens") or 0)
+        output_tokens = int(generated.get("output_tokens") or 0)
+        citations = [
+            {
+                "n": number,
+                "chunk_id": hit["id"],
+                "doc_id": hit["doc_id"],
+                "filename": hit["filename"],
+                "page": hit.get("page"),
+                "section": hit.get("section"),
+                "chunk_index": hit["chunk_index"],
+                "content": hit["content"],
+                "bm25_score": hit["bm25_score"],
+                "vector_score": hit["vector_score"],
+                "rrf_score": hit["rrf_score"],
+            }
+            for number, hit in enumerate(hits, start=1)
+        ]
+        warnings = [warning for warning in (retrieval["warning"], generated["warning"]) if warning]
+        result = {
+            "question": question,
+            "answer": generated["answer"],
+            "mode": generated["mode"],
+            "model": generated["model"],
+            "warning": "；".join(warnings) if warnings else None,
+            "citations": citations,
+            "retrieval": retrieval_info,
+            "top_k": top_k,
         }
-        for number, hit in enumerate(hits, start=1)
-    ]
-    warnings = [warning for warning in (retrieval["warning"], result["warning"]) if warning]
-    return {
-        "question": question,
-        "answer": result["answer"],
-        "mode": result["mode"],
-        "model": result["model"],
-        "warning": "；".join(warnings) if warnings else None,
-        "citations": citations,
-        "latency_ms": elapsed_ms(),
-        "retrieval": retrieval_info,
-        "top_k": top_k,
-    }
+        status_field = "ok"
+
+    latency_ms = round((time.perf_counter() - started) * 1000, 1)
+    result.update(
+        {
+            "latency_ms": latency_ms,
+            "retrieval_ms": retrieval_ms,
+            "generation_ms": generation_ms,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+        }
+    )
+
+    if record:
+        result.update(
+            observability.record_query(
+                settings,
+                kind="rag",
+                actor=actor,
+                question=question,
+                mode=result["mode"],
+                status=status_field,
+                model=result.get("model"),
+                embedding_model=provider.model,
+                latency_ms=latency_ms,
+                retrieval_ms=retrieval_ms,
+                generation_ms=generation_ms,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                citations_count=len(citations),
+                warning=result.get("warning"),
+                meta={
+                    "top_k": top_k,
+                    "retrieval": retrieval_info,
+                    "vector_threshold": retrieval["threshold"],
+                    "bm25_threshold": retrieval["bm25_threshold"],
+                },
+            )
+        )
+    return result

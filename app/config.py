@@ -93,6 +93,11 @@ class Settings:
     agent_max_steps: int = 6
     agent_max_tool_calls: int = 8
     pending_ttl_seconds: int = 600
+    # observability / cost accounting (prices are per 1M tokens; 0 = not priced)
+    llm_price_input_per_1m: float = 0.0
+    llm_price_output_per_1m: float = 0.0
+    cost_currency: str = "CNY"
+    prompt_version_override: str = ""
 
     @property
     def llm_enabled(self) -> bool:
@@ -149,4 +154,8 @@ class Settings:
             agent_max_steps=max(1, min(12, _env_int("MVP_AGENT_MAX_STEPS", 6))),
             agent_max_tool_calls=max(1, min(20, _env_int("MVP_AGENT_MAX_TOOL_CALLS", 8))),
             pending_ttl_seconds=max(30, _env_int("MVP_PENDING_TTL_SECONDS", 600)),
+            llm_price_input_per_1m=max(0.0, _env_float("MVP_LLM_PRICE_INPUT_PER_1M", 0.0)),
+            llm_price_output_per_1m=max(0.0, _env_float("MVP_LLM_PRICE_OUTPUT_PER_1M", 0.0)),
+            cost_currency=os.getenv("MVP_COST_CURRENCY", "CNY").strip() or "CNY",
+            prompt_version_override=os.getenv("MVP_PROMPT_VERSION", "").strip(),
         )

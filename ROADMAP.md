@@ -31,14 +31,19 @@
 - 验收：`run_eval.py` hit@3 不低于 v0.1 基线；新增评测记录表（改动、指标、延迟、成本）
 - 参考：`RAG_Techniques`（分块、HyDE、Fusion、Rerank、RAG 评估 Notebook）、`docling`、`haystack`
 
-## v0.3 评测、可观测性与成本
+## v0.3 评测、可观测性与成本（部分完成：v0.4.1）
 
+已完成：
+- [x] 每次请求记录本地 `query_logs`（kind、问题、mode/status、延迟拆分、输入/输出 token、估算费用、引用数、warning、反馈、meta）
+- [x] Prompt 版本化：`app/prompts.py` + `MVP_PROMPT_VERSION`，每次请求日志记录 `prompt_version`
+- [x] 用户反馈：`POST /api/logs/{id}/feedback`；`GET /api/stats` 汇总延迟 avg/p50/p95、tokens、费用、warning、好评率；界面显示运行指标与"有用/没用"
+- [x] 评测门禁：`run_eval.py --gate`（hit@1 / hit@k / MRR），评测扩到 30 题；`.github/workflows/ci.yml` 已写并校验（未在 GitHub 实际运行）
+仍待：
 - [ ] 接入 Ragas 或 DeepEval：忠实度、答案相关性、上下文召回/精确率
-- [ ] Langfuse（或自建 OpenTelemetry）：记录每次请求的检索结果、Prompt、模型、token、延迟、费用
-- [ ] 每次回答记录到本地 `query_logs` 表（问题、命中 chunk、模式、耗时、token、费用、用户反馈）
-- [ ] GitHub Actions / 本地脚本：评测指标下降超过阈值则失败（eval CI gate）
-- [ ] Prompt 版本化（至少写进配置并记录到日志）
-- 验收：给定一个失败问题，能在 5 分钟内从 trace 判断是召回问题、排序问题还是生成问题
+- [ ] Langfuse / OpenTelemetry tracing、看板与告警、日志保留/脱敏
+- [ ] Embedding token 计入成本；单价/预算体系（当前价格默认 0，按合同价配置）
+- [ ] GitHub 远端实际跑通 Actions；评测扩到 50+，补无答案/越权/多轮与 LLM-as-judge 对照
+- 验收：给定一个失败问题，能在 5 分钟内从 trace 判断是召回问题、排序问题还是生成问题（当前可看延迟/token/工具轨迹，但无完整检索 trace 与外部 tracing）
 - 参考：`RAG_Techniques` 的 Evaluation 章节；`ragas` / `deepeval` / `langfuse` 文档
 
 ## v0.4 Agent 与 Workflow（2026-12-15 已完成核心骨架）
