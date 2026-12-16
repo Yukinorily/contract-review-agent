@@ -1,0 +1,15 @@
+[
+  {"question": "年假有几天？", "expected_source": "员工年假与请假制度.md"},
+  {"question": "年假没休完可以结转到什么时候？", "expected_source": "员工年假与请假制度.md"},
+  {"question": "病假超过两天要补什么证明？", "expected_source": "员工年假与请假制度.md"},
+  {"question": "VPN 连不上怎么办？", "expected_source": "研发环境VPN与权限申请指南.md"},
+  {"question": "代码仓库写权限由谁审批？", "expected_source": "研发环境VPN与权限申请指南.md"},
+  {"question": "生产环境权限有效期最长多久？", "expected_source": "研发环境VPN与权限申请指南.md"},
+  {"question": "生产变更需要谁审批？", "expected_source": "生产变更与故障响应规范.md"},
+  {"question": "发布灰度先放量多少？", "expected_source": "生产变更与故障响应规范.md"},
+  {"question": "故障复盘要在多久内完成？", "expected_source": "生产变更与故障响应规范.md"},
+  {"question": "客户数据服务终止后保留多久？", "expected_source": "客户数据保留与合规政策.md"},
+  {"question": "访问日志保留多少天？", "expected_source": "客户数据保留与合规政策.md"},
+  {"question": "客户提交删除请求后多久完成删除？", "expected_source": "客户数据保留与合规政策.md"},
+  {"question": "Can I paste customer data into public AI tools?", "expected_source": "ai-usage-guidelines.md"}
+]

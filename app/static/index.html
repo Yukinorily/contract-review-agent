@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>企业知识库助手 · MVP</title>
+  <style>
+    :root {
+      --bg: #f4f5f7;
+      --panel: #ffffff;
+      --border: #e3e6ea;
+      --text: #1f2329;
+      --muted: #6b7280;
+      --soft: #f7f8fa;
+      --brand: #2456d6;
+      --brand-soft: #eef2ff;
+      --ok: #1a7f4b;
+      --ok-soft: #e9f6ef;
+      --warn: #9a5b00;
+      --warn-soft: #fff5e0;
+      --danger: #b42318;
+      --danger-soft: #fdecea;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.6;
+    }
+    button, input, textarea { font: inherit; }
+    .app { max-width: 1240px; margin: 0 auto; padding: 20px; height: 100vh; display: flex; flex-direction: column; gap: 14px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo { width: 34px; height: 34px; border-radius: 9px; background: var(--brand); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 15px; }
+    h1 { font-size: 17px; margin: 0; font-weight: 500; }
+    .subtitle { font-size: 12px; color: var(--muted); }
+    .status { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); color: var(--muted); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }
+    .status.llm .dot { background: var(--ok); }
+    .status.offline .dot { background: #d97706; }
+    .layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 320px 1fr; gap: 14px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); }
+    .sidebar { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+    .upload-card { padding: 14px; }
+    .section-title { font-size: 13px; font-weight: 500; margin: 0 0 8px; }
+    .hint { font-size: 12px; color: var(--muted); margin: 0 0 10px; }
+    .dropzone { border: 1px dashed #c7ccd4; border-radius: 10px; padding: 16px 12px; text-align: center; background: var(--soft); transition: border-color .15s, background .15s; cursor: pointer; }
+    .dropzone.drag { border-color: var(--brand); background: var(--brand-soft); }
+    .dropzone strong { display: block; font-weight: 500; margin-bottom: 2px; }
+    .dropzone span { font-size: 12px; color: var(--muted); }
+    .dropzone input { display: none; }
+    .file-name { font-size: 12px; color: var(--muted); margin-top: 8px; min-height: 18px; word-break: break-all; }
+    .btn { border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; background: var(--brand); color: #fff; font-weight: 500; }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+    .btn.ghost { background: var(--soft); color: var(--text); border: 1px solid var(--border); font-weight: 400; }
+    .btn.small { padding: 4px 9px; font-size: 12px; }
+    .upload-actions { margin-top: 10px; display: flex; justify-content: flex-end; }
+    .upload-result { margin-top: 8px; font-size: 12px; white-space: pre-line; }
+    .upload-result.error { color: var(--danger); }
+    .upload-result.ok { color: var(--ok); }
+    .docs-card { padding: 14px; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    .docs-list { overflow: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px; }
+    .doc { border: 1px solid var(--border); border-radius: 9px; padding: 9px 10px; display: flex; gap: 8px; align-items: flex-start; background: var(--soft); }
+    .doc-main { flex: 1; min-width: 0; }
+    .doc-name { font-size: 13px; word-break: break-word; }
+    .doc-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .icon-btn { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 2px 4px; border-radius: 6px; font-size: 12px; }
+    .icon-btn:hover { background: var(--danger-soft); color: var(--danger); }
+    .empty { font-size: 12px; color: var(--muted); padding: 10px 0; }
+    .chat { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    .chat-head { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .chat-head .meta { font-size: 12px; color: var(--muted); }
+    .messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; background: #fbfcfd; }
+    .msg { display: flex; gap: 10px; max-width: 100%; }
+    .msg.user { justify-content: flex-end; }
+    .avatar { width: 28px; height: 28px; border-radius: 8px; flex: 0 0 auto; display: grid; place-items: center; font-size: 12px; background: var(--brand-soft); color: var(--brand); font-weight: 500; }
+    .bubble { border-radius: 10px; padding: 10px 12px; max-width: min(760px, 88%); }
+    .msg.user .bubble { background: var(--brand); color: #fff; border-bottom-right-radius: 3px; }
+    .msg.assistant .bubble { background: var(--panel); border: 1px solid var(--border); border-bottom-left-radius: 3px; }
+    .answer-text { white-space: pre-wrap; word-break: break-word; }
+    .cite-ref { display: inline-block; min-width: 18px; text-align: center; padding: 0 4px; margin: 0 1px; border-radius: 5px; background: var(--brand-soft); color: var(--brand); font-size: 11px; font-weight: 500; cursor: pointer; vertical-align: baseline; }
+    .msg-meta { margin-top: 6px; font-size: 11px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; }
+    .warning { margin-top: 8px; font-size: 12px; color: var(--warn); background: var(--warn-soft); border-radius: 7px; padding: 6px 8px; }
+    .citations { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+    details.cite { border: 1px solid var(--border); border-radius: 8px; background: var(--soft); }
+    details.cite summary { cursor: pointer; padding: 6px 9px; font-size: 12px; list-style: none; display: flex; align-items: center; gap: 6px; }
+    details.cite summary::-webkit-details-marker { display: none; }
+    .cite-no { color: var(--brand); font-weight: 500; }
+    .cite-src { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cite-score { color: var(--muted); font-size: 11px; }
+    .cite-body { padding: 0 9px 9px; font-size: 12px; color: #374151; white-space: pre-wrap; word-break: break-word; }
+    .examples { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .chip { border: 1px solid var(--border); background: var(--panel); border-radius: 999px; padding: 5px 11px; font-size: 12px; cursor: pointer; color: var(--text); }
+    .chip:hover { border-color: var(--brand); color: var(--brand); }
+    .composer { border-top: 1px solid var(--border); padding: 12px 14px; display: flex; gap: 10px; align-items: flex-end; background: var(--panel); }
+    .composer textarea { flex: 1; resize: none; border: 1px solid var(--border); border-radius: 9px; padding: 9px 11px; min-height: 42px; max-height: 130px; outline: none; background: var(--soft); }
+    .composer textarea:focus { border-color: var(--brand); background: #fff; }
+    .mode-switch { display: flex; gap: 4px; background: var(--soft); border: 1px solid var(--border); padding: 3px; border-radius: 9px; }
+    .mode-btn { border: 0; background: transparent; padding: 5px 10px; border-radius: 7px; font-size: 12px; cursor: pointer; color: var(--muted); }
+    .mode-btn.active { background: var(--panel); color: var(--brand); font-weight: 500; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+    .tool-trace { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .tool-chip { font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--soft); color: var(--muted); }
+    .tool-chip.ok { color: var(--ok); border-color: #bfe3ce; background: var(--ok-soft); }
+    .tool-chip.pending { color: var(--warn); border-color: #f0d39a; background: var(--warn-soft); }
+    .tool-chip.err { color: var(--danger); border-color: #f3c1bb; background: var(--danger-soft); }
+    .pending-card { margin-top: 10px; border: 1px solid #f0d39a; background: var(--warn-soft); border-radius: 9px; padding: 10px 11px; }
+    .pending-title { font-size: 13px; font-weight: 500; margin-bottom: 4px; }
+    .pending-desc { font-size: 12px; color: #6b4a00; white-space: pre-wrap; margin-bottom: 8px; }
+    .pending-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .btn.small { padding: 5px 12px; font-size: 12px; }
+    .btn.neutral { background: var(--panel); color: var(--text); border: 1px solid var(--border); }
+    .pending-status { font-size: 12px; color: var(--muted); }
+    .footnote { font-size: 11px; color: var(--muted); text-align: center; }
+    @media (max-width: 900px) {
+      .app { height: auto; min-height: 100vh; padding: 12px; }
+      .layout { grid-template-columns: 1fr; }
+      .sidebar { min-height: auto; }
+      .docs-list { max-height: 180px; }
+      .chat { height: 72vh; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <div class="brand">
+        <div class="logo">KB</div>
+        <div>
+          <h1>企业知识库助手</h1>
+          <div class="subtitle">Agent + RAG MVP v0.4 · LangGraph 工具调用（写操作人工确认）+ Qdrant 混合检索</div>
+        </div>
+      </div>
+      <div id="statusPill" class="status"><span class="dot"></span><span id="statusText">连接中…</span></div>
+    </header>
+
+    <div class="layout">
+      <aside class="sidebar">
+        <section class="card upload-card">
+          <h2 class="section-title">上传文档</h2>
+          <p class="hint">支持 TXT / Markdown / PDF / DOCX，单文件 ≤ 10MB。</p>
+          <label id="dropzone" class="dropzone" for="fileInput">
+            <strong>点击选择或拖拽文件到这里</strong>
+            <span>可一次选择多个文件</span>
+            <input id="fileInput" type="file" multiple accept=".txt,.md,.markdown,.pdf,.docx" />
+          </label>
+          <div id="fileName" class="file-name"></div>
+          <div class="upload-actions">
+            <button id="uploadBtn" class="btn" disabled>上传并入库</button>
+          </div>
+          <div id="uploadResult" class="upload-result"></div>
+        </section>
+
+        <section class="card docs-card">
+          <h2 class="section-title">知识库文档 <span id="docCount" class="cite-score"></span></h2>
+          <div id="docsList" class="docs-list"><div class="empty">还没有文档。</div></div>
+        </section>
+      </aside>
+
+      <main class="card chat">
+        <div class="chat-head">
+          <div>
+            <h2 class="section-title" style="margin:0">问答</h2>
+            <div class="meta">Agent：search_knowledge / get_ticket / create_ticket（写操作需确认） · 检索：BM25 + Qdrant</div>
+            <div id="retrievalMeta" class="meta"></div>
+            <div id="embedWarn" class="meta" style="color:#9a5b00"></div>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <div class="mode-switch" id="modeSwitch">
+              <button class="mode-btn active" data-mode="agent">Agent 助手</button>
+              <button class="mode-btn" data-mode="rag">知识库问答</button>
+            </div>
+            <div id="chunkMeta" class="meta"></div>
+          </div>
+        </div>
+        <div id="messages" class="messages"></div>
+        <div class="composer">
+          <textarea id="question" rows="1" placeholder="输入问题，或让助手查/建工单…（Enter 发送，Shift+Enter 换行）"></textarea>
+          <button id="sendBtn" class="btn">发送</button>
+        </div>
+      </main>
+    </div>
+    <div class="footnote">MVP 0.4 · LangGraph Agent + Qdrant + SQLite · 写操作必须人工确认并记录审计</div>
+  </div>
+
+  <script>
+    const state = { docs: [], busy: false, health: null, mode: "agent" };
+    const $ = (id) => document.getElementById(id);
+
+    function escapeHtml(value) {
+      return String(value ?? "")
+        .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;").replaceAll("'", "&#039;");
+    }
+
+    async function api(path, options = {}) {
+      const response = await fetch(path, options);
+      let payload = null;
+      try { payload = await response.json(); } catch (_) { /* ignore */ }
+      if (!response.ok) {
+        const detail = payload && payload.detail ? payload.detail : `请求失败（${response.status}）`;
+        throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+      }
+      return payload;
+    }
+
+    function formatBytes(bytes) {
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    }
+
+    function formatAnswer(text, citationCount) {
+      const escaped = escapeHtml(text);
+      return escaped.replace(/\[(\d+)\]/g, (match, number) => {
+        const n = Number(number);
+        if (n >= 1 && n <= citationCount) {
+          return `<span class="cite-ref" data-cite="${n}" title="查看引用 ${n}">[${n}]</span>`;
+        }
+        return match;
+      });
+    }
+
+    function renderWelcome() {
+      const box = $("messages");
+      box.innerHTML = "";
+      const msg = document.createElement("div");
+      msg.className = "msg assistant";
+      msg.innerHTML = `
+        <div class="avatar">AG</div>
+        <div class="bubble">
+          <div class="answer-text">你好，我是企业知识库助手。可以问制度/流程问题（带引用），也可以让我查工单或创建工单——创建前会停下来请你确认，确认后才会写入。未配置 LLM 时会自动降级为知识库问答。</div>
+          <div class="examples">
+            <button class="chip" data-q="年假有几天？怎么申请？">年假有几天？怎么申请？</button>
+            <button class="chip" data-q="VPN 连不上怎么办？">VPN 连不上怎么办？</button>
+            <button class="chip" data-q="帮我查一下工单 INC-1001">查工单 INC-1001</button>
+            <button class="chip" data-q="帮我创建一个工单：VPN 一直连不上，影响远程办公，优先级 P2">创建工单（需确认）</button>
+            <button class="chip" data-q="生产变更需要谁审批？">生产变更需要谁审批？</button>
+          </div>
+        </div>`;
+      box.appendChild(msg);
+    }
+
+    function renderCitations(citations) {
+      if (!citations || citations.length === 0) return "";
+      const items = citations.map((c) => {
+        const loc = [c.page ? `第 ${c.page} 页` : "", c.section || ""].filter(Boolean).join(" · ");
+        return `<details class="cite" data-cite="${c.n}">
+          <summary>
+            <span class="cite-no">[${c.n}]</span>
+            <span class="cite-src">${escapeHtml(c.filename)}${loc ? " · " + escapeHtml(loc) : ""}</span>
+            <span class="cite-score">BM25 ${Number(c.bm25_score).toFixed(2)} · 向量 ${Number(c.vector_score).toFixed(2)} · RRF ${Number(c.rrf_score).toFixed(3)}</span>
+          </summary>
+          <div class="cite-body">${escapeHtml(c.content)}</div>
+        </details>`;
+      }).join("");
+      return `<div class="citations">${items}</div>`;
+    }
+
+    function renderToolTrace(trace) {
+      if (!trace || !trace.length) return "";
+      const chips = trace.map((t) => {
+        const cls = t.status === "ok" ? "ok" : (t.status === "pending_confirmation" ? "pending" : "err");
+        let label = t.tool || "tool";
+        if (t.tool === "search_knowledge" && t.status === "ok") label += ` · ${t.args && t.args.query ? t.args.query : ""}`;
+        if (t.tool === "get_ticket" && t.args && t.args.ticket_id) label += ` · ${t.args.ticket_id}`;
+        if (t.tool === "create_ticket" && t.status === "pending_confirmation") label += " · 待确认";
+        if (!["ok", "pending_confirmation"].includes(t.status)) label += ` · ${t.status}`;
+        return `<span class="tool-chip ${cls}" title="${escapeHtml(JSON.stringify(t))}">${escapeHtml(label)}</span>`;
+      }).join("");
+      return `<div class="tool-trace">${chips}</div>`;
+    }
+
+    function renderPendingCard(pending) {
+      const args = pending.args || {};
+      const expires = pending.expires_at ? new Date(pending.expires_at).toLocaleTimeString() : "-";
+      return `<div class="pending-card" data-pending="${escapeHtml(pending.id)}">
+        <div class="pending-title">需要你确认：${escapeHtml(pending.summary || "创建工单")}</div>
+        <div class="pending-desc">${escapeHtml(args.description || "")}\n优先级：${escapeHtml(args.priority || "P2")} · 确认单有效至 ${escapeHtml(expires)}</div>
+        <div class="pending-actions">
+          <button class="btn small" data-confirm="yes">确认创建</button>
+          <button class="btn small neutral" data-confirm="no">取消</button>
+          <span class="pending-status"></span>
+        </div>
+      </div>`;
+    }
+
+    function appendMessage(role, payload) {
+      const box = $("messages");
+      const msg = document.createElement("div");
+      msg.className = `msg ${role}`;
+      if (role === "user") {
+        msg.innerHTML = `<div class="bubble">${escapeHtml(payload)}</div>`;
+        box.appendChild(msg);
+        box.scrollTop = box.scrollHeight;
+        return null;
+      }
+      const modeLabels = {
+        llm: `LLM 生成${payload.model ? " · " + payload.model : ""}`,
+        agent_llm: `LangGraph Agent · ${payload.model || "LLM"}${payload.steps ? " · " + payload.steps + " 步" : ""}`,
+        agent_fallback_rag: "Agent 降级为知识库问答",
+        offline_extractive: "离线片段模式",
+        no_documents: "知识库为空",
+        no_answer: "未检索到相关内容",
+        error: "请求出错",
+      };
+      const modeLabel = modeLabels[payload.mode] || payload.mode || "未知";
+      const warning = payload.warning ? `<div class="warning">${escapeHtml(payload.warning)}</div>` : "";
+      const pending = payload.pending_confirmation;
+      const pendingHtml = pending ? renderPendingCard(pending) : "";
+      const toolsHtml = renderToolTrace(payload.tool_trace);
+      const topk = payload.top_k ? `<span>top_k = ${payload.top_k}</span>` : "";
+      msg.innerHTML = `
+        <div class="avatar">${payload.agent ? "AG" : "AI"}</div>
+        <div class="bubble">
+          <div class="answer-text">${formatAnswer(payload.answer, (payload.citations || []).length)}</div>
+          ${warning}
+          ${toolsHtml}
+          ${pendingHtml}
+          <div class="msg-meta"><span>${escapeHtml(modeLabel)}</span><span>${payload.latency_ms} ms</span>${topk}</div>
+          ${renderCitations(payload.citations)}
+        </div>`;
+      box.appendChild(msg);
+      box.scrollTop = box.scrollHeight;
+      return msg;
+    }
+
+    function setBusy(value) {
+      state.busy = value;
+      $("sendBtn").disabled = value;
+      $("sendBtn").textContent = value ? "思考中…" : "发送";
+    }
+
+    function updateModeUI() {
+      document.querySelectorAll(".mode-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.mode === state.mode);
+      });
+      $("question").placeholder = state.mode === "agent"
+        ? "试试：年假有几天？ / 查工单 INC-1001 / 创建一个工单…（Enter 发送）"
+        : "输入知识库问题，例如：生产变更需要谁审批？（Enter 发送，Shift+Enter 换行）";
+    }
+
+    async function ask(question) {
+      const text = (question || "").trim();
+      if (!text || state.busy) return;
+      appendMessage("user", text);
+      $("question").value = "";
+      autoGrow($("question"));
+      setBusy(true);
+      try {
+        let result;
+        if (state.mode === "agent") {
+          result = await api("/api/agent/chat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ message: text, actor: "demo-user" }),
+          });
+        } else {
+          result = await api("/api/query", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ question: text }),
+          });
+        }
+        appendMessage("assistant", result);
+      } catch (error) {
+        appendMessage("assistant", { answer: `请求出错：${error.message}`, mode: "error", latency_ms: 0, citations: [] });
+      } finally {
+        setBusy(false);
+        $("question").focus();
+      }
+    }
+
+    async function confirmPending(confirmationId, approve, card) {
+      const buttons = card ? card.querySelectorAll("button[data-confirm]") : [];
+      buttons.forEach((btn) => { btn.disabled = true; });
+      const statusEl = card ? card.querySelector(".pending-status") : null;
+      if (statusEl) statusEl.textContent = "提交中…";
+      try {
+        const result = await api("/api/agent/confirm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirmation_id: confirmationId, approve, actor: "demo-user" }),
+        });
+        let text = result.message || result.status;
+        if (result.status === "approved" && result.ticket) {
+          text = `已创建工单 ${result.ticket.id}：${result.ticket.title}（${result.ticket.priority}）`;
+        } else if (result.status === "already_approved" && result.ticket) {
+          text = `该确认单已执行过，工单 ${result.ticket.id} 未重复创建`;
+        }
+        if (statusEl) statusEl.textContent = text;
+        if (card) card.dataset.state = result.status;
+        await loadHealth();
+      } catch (error) {
+        if (statusEl) statusEl.textContent = `确认失败：${error.message}`;
+        buttons.forEach((btn) => { btn.disabled = false; });
+      }
+    }
+
+    function renderDocs() {
+      const list = $("docsList");
+      $("docCount").textContent = state.docs.length ? `(${state.docs.length})` : "";
+      if (state.docs.length === 0) {
+        list.innerHTML = `<div class="empty">还没有文档。</div>`;
+        return;
+      }
+      list.innerHTML = state.docs.map((doc) => `
+        <div class="doc" data-id="${escapeHtml(doc.id)}">
+          <div class="doc-main">
+            <div class="doc-name">${escapeHtml(doc.filename)}</div>
+            <div class="doc-meta">${doc.num_chunks} 个文本块 · ${formatBytes(doc.size_bytes)} · ${escapeHtml(doc.created_at.slice(0, 10))}</div>
+          </div>
+          <button class="icon-btn" data-delete="${escapeHtml(doc.id)}" title="删除文档">删除</button>
+        </div>`).join("");
+    }
+
+    async function loadDocuments() {
+      const data = await api("/api/documents");
+      state.docs = data.documents || [];
+      renderDocs();
+    }
+
+    async function loadHealth() {
+      const health = await api("/api/health");
+      state.health = health;
+      const pill = $("statusPill");
+      pill.classList.remove("llm", "offline");
+      if (health.llm_configured) {
+        pill.classList.add("llm");
+        $("statusText").textContent = `LLM 已连接 · ${health.llm_model}`;
+      } else {
+        pill.classList.add("offline");
+        $("statusText").textContent = "离线演示模式（未配置 LLM）";
+      }
+      const emb = health.embedding || {};
+      const vs = health.vector_store || {};
+      $("retrievalMeta").textContent = `向量：${emb.provider} / ${emb.model}${emb.dim ? `（${emb.dim}d）` : ""} · Qdrant ${vs.points ?? "?"} points · ${vs.mode === "remote" ? "远程服务" : "本地模式"}`;
+      $("embedWarn").textContent = emb.is_semantic
+        ? ""
+        : "当前使用 local_hash 演示向量（仅词面匹配，非语义）；配置真实 Embedding 后重启会自动重建索引";
+      $("chunkMeta").textContent = `${health.corpus.documents} 篇文档 · ${health.corpus.chunks} 个文本块`;
+    }
+
+    function selectedFiles() {
+      return Array.from($("fileInput").files || []);
+    }
+
+    function refreshFileLabel() {
+      const files = selectedFiles();
+      $("fileName").textContent = files.length ? files.map((f) => f.name).join("、") : "";
+      $("uploadBtn").disabled = files.length === 0;
+    }
+
+    async function uploadFiles() {
+      const files = selectedFiles();
+      if (!files.length) return;
+      const form = new FormData();
+      files.forEach((file) => form.append("files", file));
+      $("uploadBtn").disabled = true;
+      $("uploadResult").className = "upload-result";
+      $("uploadResult").textContent = "正在解析并入库…";
+      try {
+        const data = await api("/api/documents", { method: "POST", body: form });
+        const lines = [];
+        let hasError = false;
+        (data.results || []).forEach((r) => {
+          if (r.ok && r.duplicate) lines.push(`跳过重复：${r.filename}`);
+          else if (r.ok) lines.push(`已入库：${r.filename}（${r.document.num_chunks} 个文本块）`);
+          else { hasError = true; lines.push(`失败：${r.filename} —— ${r.error}`); }
+        });
+        $("uploadResult").textContent = lines.join("\n");
+        $("uploadResult").className = `upload-result ${hasError ? "error" : "ok"}`;
+        $("fileInput").value = "";
+        refreshFileLabel();
+        state.docs = data.documents || [];
+        renderDocs();
+        await loadHealth();
+      } catch (error) {
+        $("uploadResult").className = "upload-result error";
+        $("uploadResult").textContent = `上传失败：${error.message}`;
+      } finally {
+        $("uploadBtn").disabled = selectedFiles().length === 0;
+      }
+    }
+
+    async function deleteDoc(id) {
+      const doc = state.docs.find((item) => item.id === id);
+      if (!doc) return;
+      if (!confirm(`确定删除「${doc.filename}」吗？对应的文本块也会一并删除。`)) return;
+      try {
+        await api(`/api/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
+        await loadDocuments();
+        await loadHealth();
+      } catch (error) {
+        alert(`删除失败：${error.message}`);
+      }
+    }
+
+    function autoGrow(textarea) {
+      textarea.style.height = "auto";
+      textarea.style.height = Math.min(textarea.scrollHeight, 130) + "px";
+    }
+
+    document.addEventListener("DOMContentLoaded", async () => {
+      renderWelcome();
+      try {
+        await Promise.all([loadHealth(), loadDocuments()]);
+      } catch (error) {
+        $("statusText").textContent = `后端连接失败：${error.message}`;
+      }
+
+      $("fileInput").addEventListener("change", refreshFileLabel);
+      $("uploadBtn").addEventListener("click", uploadFiles);
+      const dropzone = $("dropzone");
+      ["dragenter", "dragover"].forEach((name) => dropzone.addEventListener(name, (event) => {
+        event.preventDefault(); dropzone.classList.add("drag");
+      }));
+      ["dragleave", "drop"].forEach((name) => dropzone.addEventListener(name, (event) => {
+        event.preventDefault(); dropzone.classList.remove("drag");
+      }));
+      dropzone.addEventListener("drop", (event) => {
+        const files = Array.from(event.dataTransfer.files || []).filter((f) => /\.(txt|md|markdown|pdf|docx)$/i.test(f.name));
+        if (files.length) {
+          const transfer = new DataTransfer();
+          files.forEach((f) => transfer.items.add(f));
+          $("fileInput").files = transfer.files;
+          refreshFileLabel();
+        }
+      });
+
+      document.querySelectorAll(".mode-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (state.busy) return;
+          state.mode = btn.dataset.mode;
+          updateModeUI();
+          $("question").focus();
+        });
+      });
+      updateModeUI();
+
+      $("sendBtn").addEventListener("click", () => ask($("question").value));
+      $("question").addEventListener("input", (event) => autoGrow(event.target));
+      $("question").addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !event.shiftKey) {
+          event.preventDefault();
+          ask($("question").value);
+        }
+      });
+
+      $("messages").addEventListener("click", (event) => {
+        const chip = event.target.closest(".chip");
+        if (chip) { ask(chip.dataset.q); return; }
+        const confirmBtn = event.target.closest("[data-confirm]");
+        if (confirmBtn) {
+          const card = confirmBtn.closest(".pending-card");
+          if (card) confirmPending(card.dataset.pending, confirmBtn.dataset.confirm === "yes", card);
+          return;
+        }
+        const ref = event.target.closest(".cite-ref");
+        if (ref) {
+          const bubble = ref.closest(".bubble");
+          const target = bubble && bubble.querySelector(`details.cite[data-cite="${ref.dataset.cite}"]`);
+          if (target) {
+            target.open = true;
+            target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
+        }
+      });
+
+      $("docsList").addEventListener("click", (event) => {
+        const button = event.target.closest("[data-delete]");
+        if (button) deleteDoc(button.dataset.delete);
+      });
+    });
+  </script>
+</body>
+</html>
