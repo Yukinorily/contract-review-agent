@@ -25,8 +25,15 @@ def ingest_bytes(
     *,
     provider=None,
     vector_store: QdrantVectorStore | None = None,
+    department: str = "general",
+    classification: str = "internal",
+    uploaded_by: str = "system",
 ) -> dict:
     filename = Path(filename or "unnamed").name
+    department = (department or "general").strip().lower()
+    classification = (classification or "internal").strip().lower()
+    if classification not in {"public", "internal", "confidential"}:
+        raise ValueError("文档密级只能是 public / internal / confidential")
     if not data:
         raise ValueError("文件为空")
     if len(data) > settings.max_upload_mb * 1024 * 1024:
@@ -99,6 +106,9 @@ def ingest_bytes(
         "sha256": digest,
         "num_chunks": len(drafts),
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "department": department,
+        "classification": classification,
+        "uploaded_by": (uploaded_by or "system")[:60],
     }
     chunks = []
     for index, draft in enumerate(drafts):
@@ -129,6 +139,8 @@ def ingest_bytes(
             "filename": document["filename"],
             "page": draft.page,
             "section": draft.section,
+            "department": department,
+            "classification": classification,
         }
         for index, draft in enumerate(drafts)
     ]
@@ -159,6 +171,9 @@ def ingest_file(
     *,
     provider=None,
     vector_store: QdrantVectorStore | None = None,
+    department: str = "general",
+    classification: str = "internal",
+    uploaded_by: str = "system",
 ) -> dict:
     return ingest_bytes(
         settings,
@@ -166,4 +181,7 @@ def ingest_file(
         path.read_bytes(),
         provider=provider,
         vector_store=vector_store,
+        department=department,
+        classification=classification,
+        uploaded_by=uploaded_by,
     )

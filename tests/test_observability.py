@@ -31,6 +31,8 @@ def make_settings(tmp_path, **overrides):
         "llm_api_key": "",
         "chunk_size": 300,
         "chunk_overlap": 40,
+        "auth_required": False,
+        "seed_demo_users": False,
     }
     values.update(overrides)
     return Settings(**values)

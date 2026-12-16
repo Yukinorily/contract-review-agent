@@ -170,21 +170,54 @@ class QdrantVectorStore:
 
         self._run(action)
 
-    def search(self, vector: Sequence[float], limit: int) -> list[tuple[int, float]]:
-        """Return (chunk_id, cosine_score) ordered by similarity."""
+    def search(
+        self,
+        vector: Sequence[float],
+        limit: int,
+        *,
+        allowed_departments: Sequence[str] | None = None,
+        allowed_classifications: Sequence[str] | None = None,
+    ) -> list[tuple[int, float]]:
+        """Return (chunk_id, cosine_score) ordered by similarity.
+
+        ACL filters are applied inside Qdrant (payload filter) so restricted
+        chunks never enter the candidate set.
+        """
         if limit <= 0:
             return []
+        if allowed_departments is not None and not allowed_departments:
+            return []
+        if allowed_classifications is not None and not allowed_classifications:
+            return []
         query_vector = [float(x) for x in vector]
+
+        def build_filter():
+            from qdrant_client.models import FieldCondition, Filter, MatchAny
+
+            must = []
+            if allowed_departments is not None:
+                must.append(
+                    FieldCondition(key="department", match=MatchAny(any=list(allowed_departments)))
+                )
+            if allowed_classifications is not None:
+                must.append(
+                    FieldCondition(
+                        key="classification", match=MatchAny(any=list(allowed_classifications))
+                    )
+                )
+            return Filter(must=must) if must else None
 
         def action(client):
             if not client.collection_exists(self.collection):
                 return []
+            query_filter = build_filter()
             if hasattr(client, "query_points"):
                 response = client.query_points(
                     collection_name=self.collection,
                     query=query_vector,
                     limit=limit,
                     with_payload=False,
+                    query_filter=query_filter,
                 )
                 points = response.points
             else:  # pragma: no cover - older qdrant-client
@@ -193,6 +226,7 @@ class QdrantVectorStore:
                     query_vector=query_vector,
                     limit=limit,
                     with_payload=False,
+                    query_filter=query_filter,
                 )
             return [(int(point.id), float(point.score)) for point in points]
 

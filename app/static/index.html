@@ -121,6 +121,29 @@
     .fb-btn:disabled { opacity: .5; cursor: default; }
     .fb-state { font-size: 11px; color: var(--muted); }
     .footnote { font-size: 11px; color: var(--muted); text-align: center; }
+    body.logged-out .app { display: none; }
+    body.authed .login-screen { display: none; }
+    .login-screen { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 20px; background: linear-gradient(135deg, #eef2ff, #f4f5f7 55%, #e9f6ef); }
+    .login-card { width: min(380px, 100%); background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 22px; box-shadow: 0 12px 32px rgba(15, 23, 42, .08); display: flex; flex-direction: column; gap: 12px; }
+    .login-card h2 { margin: 0; font-size: 18px; font-weight: 600; }
+    .login-sub { font-size: 12px; color: var(--muted); margin-top: -6px; }
+    .login-card label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    .login-card input { border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; font-size: 14px; outline: none; background: var(--soft); }
+    .login-card input:focus { border-color: var(--brand); background: #fff; }
+    .login-error { min-height: 16px; font-size: 12px; color: var(--danger); }
+    .demo-accounts { font-size: 11px; color: var(--muted); background: var(--soft); border: 1px dashed var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+    .demo-accounts button { border: 0; background: transparent; color: var(--brand); cursor: pointer; padding: 0; text-align: left; font-size: 11px; }
+    .header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .user-chip { font-size: 12px; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 999px; padding: 6px 10px; }
+    .upload-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 0; }
+    .upload-fields label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--muted); }
+    .upload-fields select { border: 1px solid var(--border); border-radius: 7px; padding: 5px 6px; font-size: 12px; background: var(--soft); color: var(--text); }
+    .doc-tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 3px; }
+    .tag { font-size: 10px; padding: 0 6px; border-radius: 999px; background: var(--brand-soft); color: var(--brand); line-height: 18px; }
+    .tag.warn { background: var(--warn-soft); color: var(--warn); }
+    .tag.ok { background: var(--ok-soft); color: var(--ok); }
+    .stream-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); cursor: pointer; }
+    .stream-toggle input { accent-color: var(--brand); }
     @media (max-width: 900px) {
       .app { height: auto; min-height: 100vh; padding: 12px; }
       .layout { grid-template-columns: 1fr; }
@@ -130,17 +153,39 @@
     }
   </style>
 </head>
-<body>
+<body class="logged-out">
+  <div id="loginScreen" class="login-screen">
+    <form id="loginForm" class="login-card">
+      <h2>企业知识库助手</h2>
+      <div class="login-sub">MVP v0.5 · 本地账号登录 · RBAC + 部门/密级文档权限</div>
+      <label>用户名<input id="loginUser" autocomplete="username" placeholder="如 alice" /></label>
+      <label>密码<input id="loginPass" type="password" autocomplete="current-password" placeholder="演示密码见下方" /></label>
+      <button class="btn" type="submit" id="loginBtn">登录</button>
+      <div id="loginError" class="login-error"></div>
+      <div class="demo-accounts">
+        <div>演示账号（仅本地演示，点击可填入）：</div>
+        <button type="button" data-fill="admin:admin123">admin / admin123 · 管理员（全部部门、confidential）</button>
+        <button type="button" data-fill="approver:approver123">approver / approver123 · 审批人（可确认写操作）</button>
+        <button type="button" data-fill="alice:alice123">alice / alice123 · 工程成员（internal）</button>
+        <button type="button" data-fill="carol:carol123">carol / carol123 · 工程成员（confidential）</button>
+        <button type="button" data-fill="bob:bob123">bob / bob123 · HR 成员（internal）</button>
+      </div>
+    </form>
+  </div>
   <div class="app">
     <header>
       <div class="brand">
         <div class="logo">KB</div>
         <div>
           <h1>企业知识库助手</h1>
-          <div class="subtitle">Agent + RAG MVP v0.4.1 · LangGraph 工具调用 + Qdrant 混合检索 + 请求日志/反馈/成本估算</div>
+          <div class="subtitle">Agent + RAG MVP v0.5 · 登录/RBAC · 部门/密级检索过滤 · 多轮会话 · 流式回答 · 日志/成本</div>
         </div>
       </div>
-      <div id="statusPill" class="status"><span class="dot"></span><span id="statusText">连接中…</span></div>
+      <div class="header-right">
+        <div id="userChip" class="user-chip" style="display:none"></div>
+        <button id="logoutBtn" class="btn ghost small" style="display:none">退出</button>
+        <div id="statusPill" class="status"><span class="dot"></span><span id="statusText">连接中…</span></div>
+      </div>
     </header>
 
     <div class="layout">
@@ -154,6 +199,25 @@
             <input id="fileInput" type="file" multiple accept=".txt,.md,.markdown,.pdf,.docx" />
           </label>
           <div id="fileName" class="file-name"></div>
+          <div class="upload-fields">
+            <label>部门
+              <select id="deptSelect">
+                <option value="general">general（全公司）</option>
+                <option value="engineering">engineering</option>
+                <option value="hr">hr</option>
+                <option value="finance">finance</option>
+                <option value="security">security</option>
+                <option value="platform">platform</option>
+              </select>
+            </label>
+            <label>密级
+              <select id="clsSelect">
+                <option value="public">public（公开）</option>
+                <option value="internal" selected>internal（内部）</option>
+                <option value="confidential">confidential（机密）</option>
+              </select>
+            </label>
+          </div>
           <div class="upload-actions">
             <button id="uploadBtn" class="btn" disabled>上传并入库</button>
           </div>
@@ -180,6 +244,8 @@
               <button class="mode-btn active" data-mode="agent">Agent 助手</button>
               <button class="mode-btn" data-mode="rag">知识库问答</button>
             </div>
+            <label id="streamToggleWrap" class="stream-toggle" style="display:none"><input type="checkbox" id="streamToggle" checked /> 流式回答</label>
+            <button id="newThreadBtn" class="btn ghost small">新会话</button>
             <div id="chunkMeta" class="meta"></div>
           </div>
         </div>
@@ -190,12 +256,18 @@
         </div>
       </main>
     </div>
-    <div class="footnote">MVP 0.4.1 · LangGraph Agent + Qdrant + SQLite · 写操作需人工确认；请求日志/反馈/成本估算本机留存</div>
+    <div class="footnote">MVP 0.5 · 认证与权限为本地演示实现（PBKDF2 + Bearer 会话）· 部门/密级在 Qdrant 与 BM25 两路生效 · 写操作需审批人确认</div>
   </div>
 
   <script>
-    const state = { docs: [], busy: false, health: null, mode: "agent" };
+    const TOKEN_KEY = "mvp_token";
+    const state = { docs: [], busy: false, health: null, mode: "agent", token: localStorage.getItem(TOKEN_KEY) || "", user: null, threadId: newThreadId() };
     const $ = (id) => document.getElementById(id);
+
+    function newThreadId() {
+      if (window.crypto && crypto.randomUUID) return crypto.randomUUID().replaceAll("-", "").slice(0, 16);
+      return (Date.now().toString(36) + Math.random().toString(36).slice(2, 8)).slice(0, 16);
+    }
 
     function escapeHtml(value) {
       return String(value ?? "")
@@ -203,10 +275,29 @@
         .replaceAll('"', "&quot;").replaceAll("'", "&#039;");
     }
 
+    function authHeaders(extra = {}) {
+      const headers = Object.assign({}, extra);
+      if (state.token) headers.Authorization = `Bearer ${state.token}`;
+      return headers;
+    }
+
+    function clearAuth() {
+      state.token = "";
+      state.user = null;
+      localStorage.removeItem(TOKEN_KEY);
+    }
+
     async function api(path, options = {}) {
-      const response = await fetch(path, options);
+      const response = await fetch(path, Object.assign({}, options, {
+        headers: authHeaders(options.headers || {}),
+      }));
       let payload = null;
       try { payload = await response.json(); } catch (_) { /* ignore */ }
+      if (response.status === 401 && state.token && !path.startsWith("/api/auth/")) {
+        clearAuth();
+        showLogin("登录已过期，请重新登录");
+        throw new Error("登录已过期，请重新登录");
+      }
       if (!response.ok) {
         const detail = payload && payload.detail ? payload.detail : `请求失败（${response.status}）`;
         throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
@@ -307,11 +398,16 @@
       }
       const modeLabels = {
         llm: `LLM 生成${payload.model ? " · " + payload.model : ""}`,
+        llm_partial: `LLM 流式输出（中断）${payload.model ? " · " + payload.model : ""}`,
         agent_llm: `LangGraph Agent · ${payload.model || "LLM"}${payload.steps ? " · " + payload.steps + " 步" : ""}`,
+        agent_llm_resume: `Agent 确认后续 · ${payload.model || "LLM"}`,
+        agent_resume_local: "Agent 确认后续（本地模式）",
+        agent_resume_fallback: "Agent 确认后续（降级）",
         agent_fallback_rag: "Agent 降级为知识库问答",
         offline_extractive: "离线片段模式",
         no_documents: "知识库为空",
         no_answer: "未检索到相关内容",
+        blocked: "安全策略拦截",
         error: "请求出错",
       };
       const modeLabel = modeLabels[payload.mode] || payload.mode || "未知";
@@ -348,9 +444,90 @@
       document.querySelectorAll(".mode-btn").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.mode === state.mode);
       });
+      $("streamToggleWrap").style.display = state.mode === "rag" ? "inline-flex" : "none";
       $("question").placeholder = state.mode === "agent"
         ? "试试：年假有几天？ / 查工单 INC-1001 / 创建一个工单…（Enter 发送）"
         : "输入知识库问题，例如：生产变更需要谁审批？（Enter 发送，Shift+Enter 换行）";
+    }
+
+    function appendStreamingPlaceholder() {
+      const box = $("messages");
+      const msg = document.createElement("div");
+      msg.className = "msg assistant";
+      msg.innerHTML = `<div class="avatar">AI</div><div class="bubble"><div class="answer-text">…</div></div>`;
+      box.appendChild(msg);
+      box.scrollTop = box.scrollHeight;
+      return msg;
+    }
+
+    function updateStreamingPlaceholder(node, text, citationCount) {
+      if (!node) return;
+      const target = node.querySelector(".answer-text");
+      if (target) target.innerHTML = formatAnswer(text || "…", citationCount);
+      const box = $("messages");
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function askStream(text) {
+      const response = await fetch("/api/query/stream", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ question: text }),
+      });
+      if (response.status === 401) {
+        clearAuth();
+        showLogin("登录已过期，请重新登录");
+        throw new Error("登录已过期，请重新登录");
+      }
+      if (!response.ok) {
+        let detail = `请求失败（${response.status}）`;
+        try { const payload = await response.json(); if (payload && payload.detail) detail = typeof payload.detail === "string" ? payload.detail : JSON.stringify(payload.detail); } catch (_) {}
+        throw new Error(detail);
+      }
+      const placeholder = appendStreamingPlaceholder();
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+      let accumulated = "";
+      let citationCount = 0;
+      let donePayload = null;
+      let errorPayload = null;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary >= 0) {
+          const block = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          let eventName = "message";
+          let dataRaw = "";
+          block.split("\n").forEach((line) => {
+            if (line.startsWith("event:")) eventName = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataRaw += line.slice(5).trim();
+          });
+          boundary = buffer.indexOf("\n\n");
+          if (!dataRaw) continue;
+          let data;
+          try { data = JSON.parse(dataRaw); } catch (_) { continue; }
+          if (eventName === "meta") {
+            citationCount = data.citations_count || 0;
+          } else if (eventName === "delta") {
+            accumulated += data.text || "";
+            updateStreamingPlaceholder(placeholder, accumulated, citationCount);
+          } else if (eventName === "done") {
+            donePayload = data;
+          } else if (eventName === "error") {
+            errorPayload = data;
+          }
+        }
+      }
+      placeholder.remove();
+      if (donePayload) {
+        appendMessage("assistant", donePayload);
+      } else {
+        appendMessage("assistant", errorPayload || { answer: "流式响应未完成，请重试", mode: "error", latency_ms: 0, citations: [] });
+      }
     }
 
     async function ask(question) {
@@ -361,21 +538,24 @@
       autoGrow($("question"));
       setBusy(true);
       try {
-        let result;
         if (state.mode === "agent") {
-          result = await api("/api/agent/chat", {
+          const result = await api("/api/agent/chat", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ message: text, actor: "demo-user" }),
+            body: JSON.stringify({ message: text, thread_id: state.threadId }),
           });
+          if (result.thread_id) state.threadId = result.thread_id;
+          appendMessage("assistant", result);
+        } else if ($("streamToggle").checked) {
+          await askStream(text);
         } else {
-          result = await api("/api/query", {
+          const result = await api("/api/query", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ question: text, actor: "demo-user" }),
+            body: JSON.stringify({ question: text }),
           });
+          appendMessage("assistant", result);
         }
-        appendMessage("assistant", result);
       } catch (error) {
         appendMessage("assistant", { answer: `请求出错：${error.message}`, mode: "error", latency_ms: 0, citations: [] });
       } finally {
@@ -422,8 +602,8 @@
         if (data.estimated_cost) parts.push(`估算费用 ${data.estimated_cost} ${data.currency || ""}`.trim());
         if ((fb.up || 0) + (fb.down || 0) > 0) parts.push(`有用 ${fb.up}/没用 ${fb.down}`);
         $("opsMeta").textContent = `运行指标：${parts.join(" · ")}${data.pricing_configured ? "" : "（未配置单价，费用未计价）"}`;
-      } catch (_) {
-        $("opsMeta").textContent = "";
+      } catch (error) {
+        $("opsMeta").textContent = String(error.message || "").includes("审批人") ? "运行指标：仅审批人/管理员可见" : "";
       }
     }
 
@@ -446,6 +626,12 @@
         }
         if (statusEl) statusEl.textContent = text;
         if (card) card.dataset.state = result.status;
+        if (result.followup) {
+          if (result.followup.thread_id) state.threadId = result.followup.thread_id;
+          appendMessage("assistant", result.followup);
+        } else if (result.resume_warning) {
+          appendMessage("assistant", { answer: result.resume_warning, mode: "agent_resume_fallback", latency_ms: 0, citations: [], tool_trace: [] });
+        }
         await loadHealth();
       } catch (error) {
         if (statusEl) statusEl.textContent = `确认失败：${error.message}`;
@@ -460,14 +646,23 @@
         list.innerHTML = `<div class="empty">还没有文档。</div>`;
         return;
       }
-      list.innerHTML = state.docs.map((doc) => `
+      list.innerHTML = state.docs.map((doc) => {
+        const cls = doc.classification || "internal";
+        const clsClass = cls === "confidential" ? "warn" : (cls === "public" ? "ok" : "");
+        return `
         <div class="doc" data-id="${escapeHtml(doc.id)}">
           <div class="doc-main">
             <div class="doc-name">${escapeHtml(doc.filename)}</div>
             <div class="doc-meta">${doc.num_chunks} 个文本块 · ${formatBytes(doc.size_bytes)} · ${escapeHtml(doc.created_at.slice(0, 10))}</div>
+            <div class="doc-tags">
+              <span class="tag">${escapeHtml(doc.department || "general")}</span>
+              <span class="tag ${clsClass}">${escapeHtml(cls)}</span>
+              <span class="tag">${escapeHtml(doc.uploaded_by || "system")}</span>
+            </div>
           </div>
           <button class="icon-btn" data-delete="${escapeHtml(doc.id)}" title="删除文档">删除</button>
-        </div>`).join("");
+        </div>`;
+      }).join("");
     }
 
     async function loadDocuments() {
@@ -512,6 +707,8 @@
       if (!files.length) return;
       const form = new FormData();
       files.forEach((file) => form.append("files", file));
+      form.append("department", $("deptSelect").value);
+      form.append("classification", $("clsSelect").value);
       $("uploadBtn").disabled = true;
       $("uploadResult").className = "upload-result";
       $("uploadResult").textContent = "正在解析并入库…";
@@ -557,13 +754,127 @@
       textarea.style.height = Math.min(textarea.scrollHeight, 130) + "px";
     }
 
-    document.addEventListener("DOMContentLoaded", async () => {
+    function showLogin(message = "") {
+      document.body.classList.remove("authed");
+      document.body.classList.add("logged-out");
+      $("loginError").textContent = message;
+      setTimeout(() => $("loginUser").focus(), 0);
+    }
+
+    function renderUserChip() {
+      const user = state.user;
+      if (!user) return;
+      const chip = $("userChip");
+      chip.style.display = "inline-flex";
+      $("logoutBtn").style.display = "inline-flex";
+      if (user.anonymous) {
+        chip.textContent = "匿名演示（未启用鉴权）";
+      } else {
+        chip.textContent = `${user.display_name || user.username}（${user.username}） · ${user.role} · ${user.department} · 密级 ${user.clearance}`;
+      }
+      const deptSelect = $("deptSelect");
+      if (user.department && Array.from(deptSelect.options).some((opt) => opt.value === user.department)) {
+        deptSelect.value = user.department;
+      } else if (user.role === "admin") {
+        deptSelect.value = "general";
+      }
+      $("clsSelect").value = "internal";
+    }
+
+    function showApp(user) {
+      state.user = user;
+      document.body.classList.remove("logged-out");
+      document.body.classList.add("authed");
+      renderUserChip();
+    }
+
+    async function initAppData() {
       renderWelcome();
+      state.threadId = newThreadId();
       try {
         await Promise.all([loadHealth(), loadDocuments(), loadStats()]);
       } catch (error) {
-        $("statusText").textContent = `后端连接失败：${error.message}`;
+        if (!String(error.message).includes("登录已过期")) {
+          $("statusText").textContent = `后端连接失败：${error.message}`;
+        }
       }
+    }
+
+    async function doLogin(event) {
+      event.preventDefault();
+      const username = $("loginUser").value.trim();
+      const password = $("loginPass").value;
+      if (!username || !password) {
+        $("loginError").textContent = "请输入用户名和密码";
+        return;
+      }
+      $("loginBtn").disabled = true;
+      $("loginError").textContent = "";
+      try {
+        const response = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || `登录失败（${response.status}）`);
+        state.token = data.token || "";
+        if (state.token) localStorage.setItem(TOKEN_KEY, state.token);
+        $("loginPass").value = "";
+        showApp(data.user);
+        await initAppData();
+      } catch (error) {
+        $("loginError").textContent = error.message || "登录失败";
+      } finally {
+        $("loginBtn").disabled = false;
+      }
+    }
+
+    async function doLogout() {
+      try { await api("/api/auth/logout", { method: "POST" }); } catch (_) { /* ignore */ }
+      clearAuth();
+      $("messages").innerHTML = "";
+      showLogin();
+    }
+
+    async function checkSession() {
+      if (!state.token) {
+        showLogin();
+        return false;
+      }
+      try {
+        const me = await api("/api/auth/me");
+        showApp(me.user || { username: "匿名", role: "admin", department: "-", clearance: "-", anonymous: true });
+        return true;
+      } catch (_) {
+        clearAuth();
+        showLogin();
+        return false;
+      }
+    }
+
+    document.addEventListener("DOMContentLoaded", async () => {
+      renderWelcome();
+      $("loginForm").addEventListener("submit", doLogin);
+      $("loginBtn").addEventListener("click", () => {});
+      $("logoutBtn").addEventListener("click", doLogout);
+      document.querySelectorAll(".demo-accounts [data-fill]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [user, pass] = btn.dataset.fill.split(":");
+          $("loginUser").value = user;
+          $("loginPass").value = pass;
+          $("loginError").textContent = "";
+          $("loginBtn").focus();
+        });
+      });
+      $("newThreadBtn").addEventListener("click", () => {
+        if (state.busy) return;
+        state.threadId = newThreadId();
+        renderWelcome();
+        $("question").focus();
+      });
+      const authed = await checkSession();
+      if (authed) await initAppData();
 
       $("fileInput").addEventListener("change", refreshFileLabel);
       $("uploadBtn").addEventListener("click", uploadFiles);

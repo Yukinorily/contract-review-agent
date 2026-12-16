@@ -10,6 +10,8 @@ from .vector_store import QdrantVectorStore, VectorStoreError
 
 SIGNATURE_KEY = "embedding_signature"
 DIM_KEY = "embedding_dim"
+PAYLOAD_VERSION_KEY = "payload_version"
+PAYLOAD_VERSION = "acl-v1"
 EMBED_BATCH_SIZE = 64
 
 
@@ -37,6 +39,8 @@ def chunk_payload(chunk: dict) -> dict:
         "filename": chunk["filename"],
         "page": chunk.get("page"),
         "section": chunk.get("section"),
+        "department": chunk.get("department") or "general",
+        "classification": chunk.get("classification") or "internal",
     }
 
 
@@ -52,6 +56,7 @@ def rebuild_index(
 
     if not chunks:
         store.set_meta(settings.db_path, SIGNATURE_KEY, provider.signature)
+        store.set_meta(settings.db_path, PAYLOAD_VERSION_KEY, PAYLOAD_VERSION)
         if provider.dim is not None:
             store.set_meta(settings.db_path, DIM_KEY, str(provider.dim))
         return {"rebuilt": True, "chunks": 0, "points": 0, "dim": provider.dim}
@@ -84,6 +89,7 @@ def rebuild_index(
     )
     store.set_meta(settings.db_path, SIGNATURE_KEY, provider.signature)
     store.set_meta(settings.db_path, DIM_KEY, str(dim))
+    store.set_meta(settings.db_path, PAYLOAD_VERSION_KEY, PAYLOAD_VERSION)
     return {
         "rebuilt": True,
         "chunks": len(chunks),
@@ -114,6 +120,9 @@ def ensure_index(
     stored_dim = int(stored_dim_raw) if stored_dim_raw and stored_dim_raw.isdigit() else None
 
     if not chunks:
+        stored_payload = store.get_meta(settings.db_path, PAYLOAD_VERSION_KEY)
+        if stored_payload != PAYLOAD_VERSION:
+            store.set_meta(settings.db_path, PAYLOAD_VERSION_KEY, PAYLOAD_VERSION)
         if stored_signature != signature:
             store.set_meta(settings.db_path, SIGNATURE_KEY, signature)
             if provider.dim is not None:
@@ -134,6 +143,8 @@ def ensure_index(
         reason = "forced rebuild"
     elif stored_signature != signature:
         reason = f"embedding signature changed: {stored_signature or 'none'} -> {signature}"
+    elif store.get_meta(settings.db_path, PAYLOAD_VERSION_KEY) != PAYLOAD_VERSION:
+        reason = f"payload schema changed -> {PAYLOAD_VERSION} (ACL fields need re-sync)"
     else:
         collection_exists = vector_store.collection_exists()
         points = vector_store.count() if collection_exists else 0

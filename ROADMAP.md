@@ -25,7 +25,7 @@
 仍待完成：
 - [ ] **文档解析升级**：复杂 PDF/表格/扫描件接入 Docling（或 MinerU）；保留当前轻量解析为默认降级
 - [ ] **重排 Rerank**：Cross-Encoder 或 bge-reranker，对 Top-20 重排取 Top-5
-- [ ] **元数据与权限过滤**：部门、密级、文档版本；过滤必须在 Qdrant 召回阶段通过 payload filter 生效
+- [x] **元数据与权限过滤（v0.5 已完成）**：部门 + 密级 ACL；Qdrant payload filter 与 BM25 同集合过滤在召回阶段生效；上传/列表/删除校验
 - [ ] **增量更新 / 版本替换**：同一来源新版本入库时替换旧 chunk；记录文档版本
 - [ ] 评测扩展：问题集 ≥ 50 条，增加"无答案题""同义改写题""越权题"；比较每项改动前后指标
 - 验收：`run_eval.py` hit@3 不低于 v0.1 基线；新增评测记录表（改动、指标、延迟、成本）
@@ -40,9 +40,10 @@
 - [x] 评测门禁：`run_eval.py --gate`（hit@1 / hit@k / MRR），评测扩到 30 题；`.github/workflows/ci.yml` 已写并校验（未在 GitHub 实际运行）
 仍待：
 - [ ] 接入 Ragas 或 DeepEval：忠实度、答案相关性、上下文召回/精确率
+      （v0.5 已加轻量替代 `scripts/run_answer_eval.py`：LLM-as-judge 评分 faithfulness/citation_support/answer_relevance；小样本已跑通，未做 Ragas 对齐）
 - [ ] Langfuse / OpenTelemetry tracing、看板与告警、日志保留/脱敏
-- [ ] Embedding token 计入成本；单价/预算体系（当前价格默认 0，按合同价配置）
-- [ ] GitHub 远端实际跑通 Actions；评测扩到 50+，补无答案/越权/多轮与 LLM-as-judge 对照
+- [x] 每日请求/费用预算守卫（`MVP_DAILY_REQUEST_LIMIT` / `MVP_DAILY_COST_LIMIT`，超限降级离线）；仍 [ ] Embedding token 计入成本、告警、硬预算网关
+- [ ] GitHub 远端实际跑通 Actions；评测扩到 50+，补无答案/越权/多轮与 LLM-as-judge 对照（越权/注入用例已有 pytest；答案评测脚本已新增）
 - 验收：给定一个失败问题，能在 5 分钟内从 trace 判断是召回问题、排序问题还是生成问题（当前可看延迟/token/工具轨迹，但无完整检索 trace 与外部 tracing）
 - 参考：`RAG_Techniques` 的 Evaluation 章节；`ragas` / `deepeval` / `langfuse` 文档
 
@@ -56,26 +57,35 @@
 - [x] 审计日志 `audit_log` + `/api/audit`；示例工单 `/api/tickets`；UI Agent/RAG 切换与确认卡片
 - [x] 真实 `qwen-plus` 实测 3 个场景（查工单 / 知识检索带引用 / 创建工单→确认→幂等）；34 个 pytest 通过
 
-仍待完成：
-- [ ] 真实内部系统 API（工单/ITSM/Jira/Confluence 等）替换 SQLite mock；工具级最小权限令牌
-- [ ] LangGraph checkpointer 多轮会话、确认后恢复图执行；流式输出
-- [ ] 更多写工具（更新/关闭工单）、配额与人工审批角色
-- [ ] 工具级 Prompt 注入/越权测试与护栏
-- 验收（剩余项）：用真实测试环境 API 跑通查/建工单；多轮对话能引用上一轮；未授权用户无法调用写工具
+仍待完成（v0.5 已补一部分）：
+- [ ] 真实内部系统 API（工单/ITSM/Jira/Confluence 等）替换 SQLite mock；工具级最小权限令牌（部门 ACL 与确认角色已做，真实 API 未接）
+- [x] 多轮会话与确认后恢复（SQLite `agent_threads` 自建持久化 + `resume_after_confirmation`，非官方 checkpointer）；[x] RAG 流式输出（Agent 流式仍待）
+- [ ] 更多写工具（更新/关闭工单）、配额与多级审批链
+- [x] 工具级 Prompt 注入/越权测试与护栏（启发式筛查 + 审计 + pytest 用例；不替代输出审核/红队）
+- 验收（剩余项）：用真实测试环境 API 跑通查/建工单；未授权用户无法调用写工具（mock 场景已测试）
 - 参考：`references/langgraph`、`references/smolagents`、`dify`（工作流抽象）
 
-## v0.5 企业级工程化与安全
+## v0.5 企业级工程化与安全（2026-12-17 已完成可本地实现部分）
 
-- [ ] 鉴权与 RBAC：登录、角色、知识库/文档级权限；检索阶段做权限过滤
+已完成：
+- [x] 本地登录与会话（PBKDF2 密码哈希 + 不透明 Bearer token 存哈希）、RBAC（member / approver / admin）
+- [x] 文档部门/密级 ACL：Qdrant payload filter + BM25 同集合过滤（召回阶段生效）、上传/列表/删除校验、payload 版本自动重建
+- [x] 工具级授权：get_ticket 部门 ACL、create_ticket 仅 approver/admin 可确认、越权审计；`actor` 改为来自登录态
+- [x] 接口限流（进程内滑动窗口）、每日请求/费用预算守卫（超限降级）
+- [x] 输入 Prompt 注入启发式筛查 + Prompt 加固 + `input_blocked` 审计与测试
+- [x] 审计：登录/登出、上传/删除（含拒绝）、问答阻断、Agent 工具/确认/续跑、反馈、越权访问
+- [x] RAG SSE 流式输出（含 usage、降级、`llm_partial`）；Agent 多轮线程与确认后续跑
+- [x] LLM-as-judge 轻量答案评测脚本 `scripts/run_answer_eval.py`
+- 验收：44 个 pytest 通过；越权检索/上传/确认/会话用例均拦截并留审计（mock 工单与样例语料）
+
+仍待：
 - [ ] 异步入库队列（RQ / Celery / BackgroundTasks）+ 任务状态查询
-- [ ] 接口限流、回答缓存、并发控制
-- [ ] 审计日志：谁在什么时候问了什么、检索了哪些 chunk、调用了哪些工具
-      （部分完成：`audit_log` 已记录 agent_chat / propose_create_ticket / create_ticket / confirm_action；检索 chunk 与 query_logs 未记录）
-- [ ] LLM 网关（LiteLLM）：多模型回退、预算与成本上限
-- [ ] 流式输出（SSE）、会话历史与多轮改写（query rewrite）
-- [ ] Docker Compose 一键起（API + PostgreSQL/pgvector + Redis + Qdrant）；部署与备份说明
-- 验收：从零 `docker compose up` 可用；关键路径有测试；权限越权用例被拦截并留审计记录
-- 参考：`full-stack-fastapi-template`、`azure-search-openai-demo`（引用、权限、配置化）、`ragflow`（解析与检索流水线）
+- [ ] 回答缓存、并发控制、跨进程限流；Agent 流式输出
+- [ ] LiteLLM 网关：多模型回退、硬预算；Embedding token 计费；预算告警
+- [ ] 真实工单/ITSM/知识库 API 或 MCP 连接器；多级审批链
+- [ ] OIDC/SSO、输出护栏/红队/脱敏、不可篡改集中审计
+- [ ] Docker Compose 一键起（API + Qdrant + PostgreSQL/pgvector + Redis）；部署与备份说明
+- 参考：`full-stack-fastapi-template`、`azure-search-openai-demo`、`ragflow`
 
 ## v0.6 场景 PoC 与作品集
 

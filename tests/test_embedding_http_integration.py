@@ -83,6 +83,8 @@ def test_openai_compatible_embedding_end_to_end_with_qdrant(tmp_path):
             llm_api_key="",
             chunk_size=300,
             chunk_overlap=40,
+            auth_required=False,
+            seed_demo_users=False,
         )
         client = TestClient(create_app(settings))
 

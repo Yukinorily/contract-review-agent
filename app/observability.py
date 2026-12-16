@@ -7,6 +7,8 @@ without external infrastructure.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from . import store
 from .config import Settings
 from .prompts import PROMPT_VERSION
@@ -87,6 +89,37 @@ def recent_logs(settings: Settings, limit: int = 20) -> list[dict]:
     return store.list_query_logs(settings.db_path, limit)
 
 
+def _day_start_iso() -> str:
+    start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    return start.isoformat(timespec="seconds")
+
+
+def today_usage(settings: Settings) -> dict:
+    return store.usage_since(settings.db_path, _day_start_iso())
+
+
+def budget_status(settings: Settings) -> dict:
+    """Daily request/cost limits (UTC day). Zero means unlimited."""
+    usage = today_usage(settings)
+    reasons: list[str] = []
+    if settings.daily_request_limit > 0 and usage["requests"] >= settings.daily_request_limit:
+        reasons.append(f"每日请求上限 {settings.daily_request_limit} 次已用完")
+    if settings.daily_cost_limit > 0 and usage["cost"] >= settings.daily_cost_limit:
+        reasons.append(
+            f"每日费用上限 {settings.daily_cost_limit} {settings.cost_currency} 已用完"
+        )
+    return {
+        "exceeded": bool(reasons),
+        "reason": "；".join(reasons) if reasons else None,
+        "today": usage,
+        "limits": {
+            "daily_request_limit": settings.daily_request_limit,
+            "daily_cost_limit": settings.daily_cost_limit,
+            "currency": settings.cost_currency,
+        },
+    }
+
+
 def stats(settings: Settings) -> dict:
     result = store.query_stats(settings.db_path)
     result["currency"] = settings.cost_currency
@@ -94,4 +127,9 @@ def stats(settings: Settings) -> dict:
         settings.llm_price_input_per_1m > 0 or settings.llm_price_output_per_1m > 0
     )
     result["prompt_version"] = active_prompt_version(settings)
+    result["today"] = today_usage(settings)
+    result["limits"] = {
+        "daily_request_limit": settings.daily_request_limit,
+        "daily_cost_limit": settings.daily_cost_limit,
+    }
     return result

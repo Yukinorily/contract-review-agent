@@ -47,6 +47,13 @@ def _env_optional_float(name: str) -> float | None:
         return None
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _env_optional_int(name: str) -> int | None:
     raw = os.getenv(name, "").strip()
     if not raw:
@@ -98,6 +105,13 @@ class Settings:
     llm_price_output_per_1m: float = 0.0
     cost_currency: str = "CNY"
     prompt_version_override: str = ""
+    # security / governance (v0.5)
+    auth_required: bool = True
+    seed_demo_users: bool = True
+    session_ttl_seconds: int = 28800
+    rate_limit_per_minute: int = 120
+    daily_request_limit: int = 0
+    daily_cost_limit: float = 0.0
 
     @property
     def llm_enabled(self) -> bool:
@@ -158,4 +172,10 @@ class Settings:
             llm_price_output_per_1m=max(0.0, _env_float("MVP_LLM_PRICE_OUTPUT_PER_1M", 0.0)),
             cost_currency=os.getenv("MVP_COST_CURRENCY", "CNY").strip() or "CNY",
             prompt_version_override=os.getenv("MVP_PROMPT_VERSION", "").strip(),
+            auth_required=_env_bool("MVP_AUTH_REQUIRED", True),
+            seed_demo_users=_env_bool("MVP_SEED_DEMO_USERS", True),
+            session_ttl_seconds=max(300, _env_int("MVP_SESSION_TTL_SECONDS", 28800)),
+            rate_limit_per_minute=max(0, _env_int("MVP_RATE_LIMIT_PER_MINUTE", 120)),
+            daily_request_limit=max(0, _env_int("MVP_DAILY_REQUEST_LIMIT", 0)),
+            daily_cost_limit=max(0.0, _env_float("MVP_DAILY_COST_LIMIT", 0.0)),
         )

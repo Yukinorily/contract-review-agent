@@ -1,13 +1,16 @@
-"""LangGraph Agent (v0.4): tool calling with human confirmation for write actions.
+"""LangGraph Agent (v0.5): tool calling with human confirmation for write actions.
 
 Tools:
-- search_knowledge(query)         read  -> existing hybrid RAG retrieval (BM25 + Qdrant)
-- get_ticket(ticket_id)           read  -> SQLite tickets table (demo data)
+- search_knowledge(query)         read  -> hybrid RAG retrieval (BM25 + Qdrant), ACL-filtered
+- get_ticket(ticket_id)           read  -> ticket lookup with department-based ACL
 - create_ticket(title, desc, ...) write -> never executed directly; creates a pending
-                                            action that must be confirmed via
-                                            POST /api/agent/confirm
+                                            action that must be confirmed by an
+                                            approver/admin via POST /api/agent/confirm
 
-The graph is stateless per request: START -> agent -> (tools -> agent)* -> END.
+v0.5 additions:
+- durable multi-turn threads in SQLite (``agent_threads``), keyed by thread_id,
+- confirmation resumes the saved thread so the Agent can summarise the outcome,
+- prompt-injection screening, tool-level permission checks and audit entries.
 """
 from __future__ import annotations
 
@@ -19,12 +22,15 @@ from typing import Any, Callable, TypedDict
 import httpx
 from langgraph.graph import END, START, StateGraph
 
-from . import observability, store
+from . import observability, security, store
 from .config import Settings
 from .embeddings import EmbeddingProvider
+from .guardrails import screen_question
 from .prompts import AGENT_SYSTEM_PROMPT as SYSTEM_PROMPT
-from .query_service import retrieve, run_query
+from .query_service import retrieve, run_query, settings_budget_label
 from .vector_store import QdrantVectorStore
+
+MAX_HISTORY_TURNS = 4
 
 TOOL_SCHEMAS: list[dict] = [
     {
@@ -61,7 +67,7 @@ TOOL_SCHEMAS: list[dict] = [
         "type": "function",
         "function": {
             "name": "create_ticket",
-            "description": "创建新工单（写操作）。调用后系统会暂停并等待用户人工确认，确认前不会真正写入。",
+            "description": "创建新工单（写操作）。调用后系统会暂停并等待人工确认，确认前不会真正写入。",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -179,8 +185,9 @@ def _tool_search_knowledge(
     vector_store: QdrantVectorStore,
     query: str,
     citations: list[dict],
+    acl: dict,
 ) -> tuple[str, list[dict], str | None]:
-    result = retrieve(settings, provider, vector_store, query, top_k=3)
+    result = retrieve(settings, provider, vector_store, query, top_k=3, acl=acl)
     hits = result.get("hits") or []
     if not hits:
         return "知识库中没有检索到相关内容。不要编造答案，可以告知用户未找到并建议补充资料。", [], result.get("warning")
@@ -208,6 +215,8 @@ def _tool_search_knowledge(
                 "bm25_score": hit["bm25_score"],
                 "vector_score": hit["vector_score"],
                 "rrf_score": hit["rrf_score"],
+                "department": hit.get("department"),
+                "classification": hit.get("classification"),
             }
         )
     text = "\n\n".join(lines)
@@ -222,8 +231,13 @@ def build_agent_graph(
     vector_store: QdrantVectorStore,
     actor: str,
     chat_fn: ChatFn,
+    *,
+    acl: dict | None = None,
+    user: dict | None = None,
+    thread_id: str | None = None,
 ):
-    """Compile the LangGraph state graph for one request."""
+    """Compile the LangGraph state graph for one request/turn."""
+    acl = acl or {"is_admin": True, "departments": None, "classifications": None}
 
     def agent_node(state: AgentState) -> AgentState:
         steps = int(state.get("steps", 0))
@@ -299,7 +313,7 @@ def build_agent_graph(
                     trace.append({"tool": name, "status": "invalid_args", "args": arguments})
                     continue
                 content, new_citations, tool_warning = _tool_search_knowledge(
-                    settings, provider, vector_store, query, citations
+                    settings, provider, vector_store, query, citations, acl
                 )
                 citations.extend(new_citations)
                 if tool_warning:
@@ -322,6 +336,23 @@ def build_agent_graph(
                     trace.append({"tool": name, "status": "invalid_args", "args": arguments})
                     continue
                 ticket = store.get_ticket(settings.db_path, ticket_id)
+                if ticket and not security.can_view_ticket(user, ticket):
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": "无权限查看该工单（受部门或角色限制），请如实告知用户。",
+                        }
+                    )
+                    trace.append({"tool": name, "status": "forbidden", "args": {"ticket_id": ticket_id}})
+                    store.audit(
+                        settings.db_path,
+                        actor,
+                        "tool_get_ticket",
+                        {"ticket_id": ticket_id},
+                        "forbidden",
+                    )
+                    continue
                 if ticket:
                     messages.append(
                         {"role": "tool", "tool_call_id": call_id, "content": json.dumps(ticket, ensure_ascii=False)}
@@ -348,12 +379,19 @@ def build_agent_graph(
                     )
                     trace.append({"tool": name, "status": "invalid_args", "args": arguments, "error": str(exc)})
                     continue
+                if security.is_anonymous(user):
+                    department = "engineering"
+                else:
+                    department = str(user.get("department") or "engineering")
+                normalized["department"] = department
                 pending_action = store.create_pending_action(
                     settings.db_path,
                     tool="create_ticket",
                     args=normalized,
                     actor=actor,
                     ttl_seconds=settings.pending_ttl_seconds,
+                    thread_id=thread_id,
+                    tool_call_id=call_id,
                 )
                 store.audit(
                     settings.db_path,
@@ -436,15 +474,42 @@ def build_agent_graph(
     return builder.compile()
 
 
+def _trim_messages(messages: list[dict], max_turns: int = MAX_HISTORY_TURNS) -> list[dict]:
+    """Keep the system prompt plus the most recent user turns (never split tool pairs)."""
+    if not messages:
+        return []
+    system = [messages[0]] if messages[0].get("role") == "system" else []
+    rest = messages[1:] if system else messages
+    turns: list[list[dict]] = []
+    current: list[dict] = []
+    for item in rest:
+        if item.get("role") == "user" and current:
+            turns.append(current)
+            current = [item]
+        else:
+            current.append(item)
+    if current:
+        turns.append(current)
+    kept = turns[-max_turns:] if max_turns > 0 else turns
+    return system + [item for turn in kept for item in turn]
+
+
 def _fallback_rag(
     settings: Settings,
     provider: EmbeddingProvider,
     vector_store: QdrantVectorStore,
     message: str,
     reason: str,
+    *,
+    acl: dict | None = None,
+    actor: str,
 ) -> dict:
     # record=False: run_agent records ONE agent log (not a separate rag log)
-    result = dict(run_query(settings, provider, vector_store, message, None, record=False))
+    result = dict(
+        run_query(
+            settings, provider, vector_store, message, None, record=False, actor=actor, acl=acl
+        )
+    )
     warning = reason
     if result.get("warning"):
         warning = f"{reason}；{result['warning']}"
@@ -506,6 +571,50 @@ def _record_agent_log(
     result.update(log_info)
 
 
+def _context_user(user: dict | None, actor: str) -> tuple[str, dict | None, dict]:
+    if user and not security.is_anonymous(user):
+        actor = str(user.get("username") or actor)[:60]
+    else:
+        actor = (actor or "demo-user").strip()[:60] or "demo-user"
+    acl = security.user_acl(user)
+    return actor, user, acl
+
+
+def _load_thread_messages(
+    settings: Settings, thread_id: str | None, actor: str
+) -> tuple[list[dict], list[dict]]:
+    if thread_id:
+        existing = store.get_thread(settings.db_path, thread_id)
+        if existing:
+            if existing["actor"] != actor:
+                raise PermissionError("不能访问他人的会话")
+            return list(existing["messages"]), list(existing["citations"])
+    return [{"role": "system", "content": SYSTEM_PROMPT}], []
+
+
+def _save_thread(
+    settings: Settings,
+    thread_id: str | None,
+    actor: str,
+    messages: list[dict],
+    citations: list[dict],
+    *,
+    pending_id: str | None = None,
+    status: str | None = None,
+) -> None:
+    if not thread_id:
+        return
+    store.save_thread(
+        settings.db_path,
+        thread_id=thread_id,
+        actor=actor,
+        messages=_trim_messages(messages),
+        citations=citations,
+        pending_id=pending_id,
+        status=status,
+    )
+
+
 def run_agent(
     settings: Settings,
     provider: EmbeddingProvider,
@@ -513,47 +622,106 @@ def run_agent(
     message: str,
     *,
     actor: str = "demo-user",
+    user: dict | None = None,
+    thread_id: str | None = None,
     chat_fn: ChatFn | None = None,
 ) -> dict:
-    """Run one Agent turn. Falls back to plain RAG when the LLM is unavailable."""
+    """Run one Agent turn. Falls back to plain RAG when the LLM is unavailable.
+
+    When ``thread_id`` is given the conversation is persisted in SQLite so
+    follow-up messages keep context and a confirmed action can resume the thread.
+    """
     started = time.perf_counter()
     message = message.strip()
-    actor = (actor or "demo-user").strip()[:60] or "demo-user"
+    actor, user, acl = _context_user(user, actor)
 
     def elapsed() -> float:
         return round((time.perf_counter() - started) * 1000, 1)
 
-    if chat_fn is None and not settings.llm_enabled:
-        result = _fallback_rag(
-            settings,
-            provider,
-            vector_store,
-            message,
-            "未配置 LLM，Agent 模式已降级为知识库问答（无工具调用）。",
+    blocked_reason = screen_question(message)
+    if blocked_reason:
+        result = {
+            "question": message,
+            "answer": "请求包含疑似提示词注入或越权指令，已被安全策略拦截，请改为正常提问。",
+            "mode": "blocked",
+            "status": "blocked",
+            "agent": True,
+            "model": None,
+            "citations": [],
+            "tool_trace": [],
+            "tool_calls_used": 0,
+            "steps": 0,
+            "pending_confirmation": None,
+            "warning": f"安全策略拦截：{blocked_reason}",
+            "latency_ms": elapsed(),
+            "top_k": None,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "llm_calls": 0,
+            "thread_id": thread_id,
+        }
+        store.audit(
+            settings.db_path,
+            actor,
+            "input_blocked",
+            {"message": message[:200], "reason": blocked_reason, "channel": "agent"},
+            "blocked",
         )
+        _record_agent_log(
+            settings, provider, actor, message, result, extra_meta={"guardrail": blocked_reason}
+        )
+        return result
+
+    messages, citations = _load_thread_messages(settings, thread_id, actor)
+    messages.append({"role": "user", "content": message})
+
+    budget = observability.budget_status(settings)
+    if chat_fn is None and (not settings.llm_enabled or budget["exceeded"]):
+        reason = (
+            "未配置 LLM，Agent 模式已降级为知识库问答（无工具调用）。"
+            if not settings.llm_enabled
+            else f"已达到{settings_budget_label(budget)}，Agent 模式已降级为知识库问答（无工具调用）。"
+        )
+        result = _fallback_rag(settings, provider, vector_store, message, reason, acl=acl, actor=actor)
+        messages.append({"role": "assistant", "content": result["answer"]})
+        if thread_id:
+            _save_thread(settings, thread_id, actor, messages, citations, status=result["status"])
+        result["thread_id"] = thread_id
         result["latency_ms"] = elapsed()
         store.audit(
             settings.db_path,
             actor,
             "agent_chat",
-            {"message": message[:200], "status": "fallback_rag", "reason": "llm_not_configured"},
+            {
+                "message": message[:200],
+                "status": "fallback_rag",
+                "reason": "llm_not_configured" if not settings.llm_enabled else "budget_exceeded",
+                "thread_id": thread_id,
+            },
             "fallback_rag",
         )
         _record_agent_log(
-            settings, provider, actor, message, result, extra_meta={"fallback_reason": "llm_not_configured"}
+            settings,
+            provider,
+            actor,
+            message,
+            result,
+            extra_meta={
+                "fallback_reason": "llm_not_configured" if not settings.llm_enabled else "budget_exceeded",
+                "budget_exceeded": budget["exceeded"],
+            },
         )
         return result
 
-    chat = chat_fn or (lambda messages: call_llm_with_tools(settings, messages))
-    graph = build_agent_graph(settings, provider, vector_store, actor, chat)
+    chat = chat_fn or (lambda msgs: call_llm_with_tools(settings, msgs))
+    graph = build_agent_graph(
+        settings, provider, vector_store, actor, chat, acl=acl, user=user, thread_id=thread_id
+    )
     initial: AgentState = {
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": message},
-        ],
+        "messages": messages,
         "steps": 0,
         "tool_calls_used": 0,
-        "citations": [],
+        "citations": citations,
         "tool_trace": [],
         "pending": None,
         "answer": "",
@@ -572,13 +740,19 @@ def run_agent(
             vector_store,
             message,
             f"Agent 执行失败，已降级为知识库问答：{type(exc).__name__}: {str(exc)[:160]}",
+            acl=acl,
+            actor=actor,
         )
+        messages.append({"role": "assistant", "content": result["answer"]})
+        if thread_id:
+            _save_thread(settings, thread_id, actor, messages, citations, status=result["status"])
+        result["thread_id"] = thread_id
         result["latency_ms"] = elapsed()
         store.audit(
             settings.db_path,
             actor,
             "agent_chat",
-            {"message": message[:200], "status": "fallback_rag", "error": type(exc).__name__},
+            {"message": message[:200], "status": "fallback_rag", "error": type(exc).__name__, "thread_id": thread_id},
             "fallback_rag",
         )
         _record_agent_log(
@@ -598,6 +772,8 @@ def run_agent(
     if status == "pending_confirmation" and pending is None:
         status = "error"
         answer = "待确认操作创建失败，未执行任何写操作。"
+    final_messages = final_state.get("messages") or messages
+    final_citations = final_state.get("citations") or citations
 
     result = {
         "question": message,
@@ -605,7 +781,7 @@ def run_agent(
         "mode": "agent_llm",
         "status": status,
         "model": settings.llm_model,
-        "citations": final_state.get("citations", []),
+        "citations": final_citations,
         "tool_trace": trace,
         "tool_calls_used": final_state.get("tool_calls_used", 0),
         "steps": final_state.get("steps", 0),
@@ -617,7 +793,18 @@ def run_agent(
         "input_tokens": int(final_state.get("input_tokens", 0)),
         "output_tokens": int(final_state.get("output_tokens", 0)),
         "llm_calls": int(final_state.get("llm_calls", 0)),
+        "thread_id": thread_id,
     }
+    if thread_id:
+        _save_thread(
+            settings,
+            thread_id,
+            actor,
+            final_messages,
+            final_citations,
+            pending_id=(pending or {}).get("id"),
+            status=status,
+        )
     store.audit(
         settings.db_path,
         actor,
@@ -628,6 +815,7 @@ def run_agent(
             "steps": result["steps"],
             "tools": [entry.get("tool") for entry in trace],
             "confirmation_id": (pending or {}).get("id"),
+            "thread_id": thread_id,
         },
         status,
     )
@@ -637,6 +825,157 @@ def run_agent(
         actor,
         message,
         result,
-        extra_meta={"confirmation_id": (pending or {}).get("id")},
+        extra_meta={"confirmation_id": (pending or {}).get("id"), "thread_id": thread_id},
     )
     return result
+
+
+CONFIRM_TOOL_RESULTS = {
+    "approved": "人工确认已通过，系统已创建工单：{ticket}",
+    "already_approved": "该确认单此前已通过，工单已存在：{ticket}",
+    "rejected": "审批人已拒绝本次创建，未写入任何工单。请如实告知用户，不要声称工单已创建。",
+    "expired": "确认单已过期，未创建任何工单。如需创建请重新发起。",
+}
+
+
+def resume_after_confirmation(
+    settings: Settings,
+    provider: EmbeddingProvider,
+    vector_store: QdrantVectorStore,
+    outcome: dict,
+    *,
+    chat_fn: ChatFn | None = None,
+) -> dict | None:
+    """Feed the confirmation result back into the saved thread and continue the Agent.
+
+    Returns a follow-up answer payload (same shape as run_agent), or ``None`` if
+    there is no thread to resume. Never raises; falls back to a deterministic
+    message if the LLM call fails.
+    """
+    thread_id = outcome.get("thread_id")
+    if not thread_id:
+        return None
+    thread = store.get_thread(settings.db_path, thread_id)
+    if not thread:
+        return None
+    started = time.perf_counter()
+    actor = thread["actor"]
+    owner = store.get_user(settings.db_path, actor)
+    if not owner:
+        owner = {
+            "username": actor,
+            "role": "member",
+            "department": "engineering",
+            "clearance": "internal",
+        }
+    acl = security.user_acl(owner)
+    messages = list(thread["messages"])
+    citations = list(thread["citations"])
+    status = outcome.get("status") or "unknown"
+
+    template = CONFIRM_TOOL_RESULTS.get(status)
+    if template is None:
+        return None
+    ticket = outcome.get("ticket")
+    result_text = template.format(ticket=json.dumps(ticket, ensure_ascii=False)) if ticket else template
+
+    tool_call_id = outcome.get("tool_call_id")
+    replaced = False
+    for index in range(len(messages) - 1, -1, -1):
+        item = messages[index]
+        if item.get("role") == "tool" and (not tool_call_id or item.get("tool_call_id") == tool_call_id):
+            messages[index] = {**item, "content": result_text}
+            replaced = True
+            break
+    if not replaced:
+        messages.append({"role": "tool", "tool_call_id": tool_call_id or "confirmation", "content": result_text})
+
+    def elapsed() -> float:
+        return round((time.perf_counter() - started) * 1000, 1)
+
+    question_label = f"[确认后续] {result_text[:120]}"
+    budget = observability.budget_status(settings)
+
+    def build_result(state: dict, mode: str, model: str | None, warning: str | None) -> dict:
+        return {
+            "question": question_label,
+            "answer": state.get("answer") or "",
+            "mode": mode,
+            "status": state.get("status") or "answered",
+            "model": model,
+            "citations": state.get("citations") or citations,
+            "tool_trace": state.get("tool_trace") or [],
+            "tool_calls_used": state.get("tool_calls_used", 0),
+            "steps": state.get("steps", 0),
+            "pending_confirmation": None,
+            "warning": warning,
+            "latency_ms": elapsed(),
+            "agent": True,
+            "top_k": None,
+            "input_tokens": int(state.get("input_tokens", 0)),
+            "output_tokens": int(state.get("output_tokens", 0)),
+            "llm_calls": int(state.get("llm_calls", 0)),
+            "thread_id": thread_id,
+            "resume_of": outcome.get("id"),
+        }
+
+    if chat_fn is None and (not settings.llm_enabled or budget["exceeded"]):
+        reason = (
+            "未配置 LLM，未生成额外总结" if not settings.llm_enabled else "已达到每日调用预算，未生成额外总结"
+        )
+        fallback_state = {"answer": f"{result_text}\n（{reason}）", "citations": citations, "status": "answered"}
+        followup = build_result(fallback_state, "agent_resume_local", None, None)
+        messages.append({"role": "assistant", "content": followup["answer"]})
+        _save_thread(settings, thread_id, actor, messages, citations, status="answered")
+        _record_agent_log(
+            settings, provider, actor, question_label, followup, extra_meta={"resume_of": outcome.get("id")}
+        )
+        return followup
+
+    chat = chat_fn or (lambda msgs: call_llm_with_tools(settings, msgs))
+    graph = build_agent_graph(
+        settings, provider, vector_store, actor, chat, acl=acl, user=owner, thread_id=thread_id
+    )
+    initial: AgentState = {
+        "messages": messages,
+        "steps": 0,
+        "tool_calls_used": 0,
+        "citations": citations,
+        "tool_trace": [],
+        "pending": None,
+        "answer": "",
+        "status": "running",
+        "warning": None,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "llm_calls": 0,
+    }
+    try:
+        final_state = graph.invoke(initial, config={"recursion_limit": settings.agent_max_steps * 3 + 8})
+        followup = build_result(final_state, "agent_llm_resume", settings.llm_model, final_state.get("warning"))
+        final_messages = final_state.get("messages") or messages
+        final_citations = final_state.get("citations") or citations
+        _save_thread(settings, thread_id, actor, final_messages, final_citations, status=followup["status"])
+    except Exception as exc:  # noqa: BLE001 - never break the confirmation response
+        warning = f"确认已处理，但 Agent 未能继续生成总结：{type(exc).__name__}: {str(exc)[:140]}"
+        fallback_state = {"answer": result_text, "citations": citations, "status": "answered"}
+        followup = build_result(fallback_state, "agent_resume_fallback", None, warning)
+        messages.append({"role": "assistant", "content": result_text})
+        _save_thread(settings, thread_id, actor, messages, citations, status="answered")
+
+    store.audit(
+        settings.db_path,
+        actor,
+        "agent_resume",
+        {"thread_id": thread_id, "confirmation_id": outcome.get("id"), "confirmation_status": status},
+        followup["status"],
+    )
+    _record_agent_log(
+        settings,
+        provider,
+        actor,
+        question_label,
+        followup,
+        extra_meta={"resume_of": outcome.get("id"), "confirmation_status": status},
+    )
+    return followup

@@ -1,6 +1,7 @@
 """Answer generation: OpenAI-compatible LLM when configured, else offline extractive mode."""
 from __future__ import annotations
 
+import json
 import re
 
 import httpx
@@ -67,6 +68,124 @@ def _extractive_answer(hits: list[dict]) -> str:
     lines.append("")
     lines.append("配置 MVP_LLM_API_KEY（以及 MVP_LLM_BASE_URL / MVP_LLM_MODEL）后，将基于以上资料生成归纳回答。")
     return "\n".join(lines)
+
+
+def extractive_answer(hits: list[dict]) -> str:
+    """Offline extractive answer (also used when LLM is disabled or budget-blocked)."""
+    return _extractive_answer(hits)
+
+
+def _rag_messages(question: str, hits: list[dict]) -> list[dict]:
+    return [
+        {"role": "system", "content": RAG_SYSTEM_PROMPT},
+        {"role": "user", "content": f"资料：\n{build_context(hits)}\n\n问题：{question}"},
+    ]
+
+
+def stream_llm(question: str, hits: list[dict], settings: Settings):
+    """Yield ``{"type": "delta", "text": ...}`` events then one ``{"type": "done", ...}``.
+
+    Falls back to the offline extractive answer when the provider is not
+    configured or the streaming call fails before producing content.
+    """
+    if not settings.llm_enabled:
+        yield {
+            "type": "done",
+            "answer": _extractive_answer(hits),
+            "mode": "offline_extractive",
+            "model": None,
+            "warning": None,
+            "input_tokens": 0,
+            "output_tokens": 0,
+        }
+        return
+
+    messages = _rag_messages(question, hits)
+    payload = {
+        "model": settings.llm_model,
+        "messages": messages,
+        "temperature": 0.1,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    chunks: list[str] = []
+    input_tokens = 0
+    output_tokens = 0
+    error: str | None = None
+    try:
+        with httpx.stream(
+            "POST",
+            f"{settings.llm_base_url}/chat/completions",
+            headers={
+                "Authorization": f"Bearer {settings.llm_api_key}",
+                "Content-Type": "application/json",
+            },
+            json=payload,
+            timeout=settings.llm_timeout,
+        ) as response:
+            if response.status_code >= 400:
+                detail = response.read().decode("utf-8", "replace")[:200].replace("\n", " ")
+                raise RuntimeError(f"LLM 返回 {response.status_code}：{detail}")
+            for raw_line in response.iter_lines():
+                line = raw_line.decode("utf-8", "replace") if isinstance(raw_line, bytes) else raw_line
+                line = line.strip()
+                if not line or not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    item = json.loads(data)
+                except ValueError:
+                    continue
+                usage = item.get("usage") or {}
+                if usage:
+                    input_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or input_tokens)
+                    output_tokens = int(
+                        usage.get("completion_tokens") or usage.get("output_tokens") or output_tokens
+                    )
+                choices = item.get("choices") or []
+                if choices:
+                    delta = choices[0].get("delta") or {}
+                    text = delta.get("content")
+                    if isinstance(text, str) and text:
+                        chunks.append(text)
+                        yield {"type": "delta", "text": text}
+    except Exception as exc:  # noqa: BLE001 - degrade gracefully
+        error = f"{type(exc).__name__}: {str(exc)[:160]}"
+
+    answer = "".join(chunks).strip()
+    if not answer:
+        yield {
+            "type": "done",
+            "answer": _extractive_answer(hits),
+            "mode": "offline_extractive",
+            "model": None,
+            "warning": f"LLM 流式调用失败，已切换为离线片段模式：{error or '空响应'}",
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+        }
+        return
+    if error:
+        yield {
+            "type": "done",
+            "answer": answer,
+            "mode": "llm_partial",
+            "model": settings.llm_model,
+            "warning": f"LLM 流式输出中断：{error}",
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+        }
+        return
+    yield {
+        "type": "done",
+        "answer": answer,
+        "mode": "llm",
+        "model": settings.llm_model,
+        "warning": None,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+    }
 
 
 def generate_answer(question: str, hits: list[dict], settings: Settings) -> dict:

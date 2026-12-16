@@ -15,7 +15,10 @@ CREATE TABLE IF NOT EXISTS documents (
     size_bytes INTEGER NOT NULL DEFAULT 0,
     sha256 TEXT NOT NULL UNIQUE,
     num_chunks INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    department TEXT NOT NULL DEFAULT 'general',
+    classification TEXT NOT NULL DEFAULT 'internal',
+    uploaded_by TEXT NOT NULL DEFAULT 'system'
 );
 CREATE TABLE IF NOT EXISTS chunks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -40,7 +43,8 @@ CREATE TABLE IF NOT EXISTS tickets (
     priority TEXT NOT NULL DEFAULT 'P2',
     status TEXT NOT NULL DEFAULT 'open',
     requester TEXT NOT NULL DEFAULT 'demo-user',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    department TEXT NOT NULL DEFAULT 'engineering'
 );
 CREATE TABLE IF NOT EXISTS pending_actions (
     id TEXT PRIMARY KEY,
@@ -50,7 +54,35 @@ CREATE TABLE IF NOT EXISTS pending_actions (
     status TEXT NOT NULL DEFAULT 'pending',
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL,
-    result_json TEXT
+    result_json TEXT,
+    thread_id TEXT,
+    tool_call_id TEXT
+);
+CREATE TABLE IF NOT EXISTS agent_threads (
+    thread_id TEXT PRIMARY KEY,
+    actor TEXT NOT NULL,
+    messages_json TEXT NOT NULL,
+    citations_json TEXT NOT NULL DEFAULT '[]',
+    pending_id TEXT,
+    status TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS users (
+    username TEXT PRIMARY KEY,
+    password_hash TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'member',
+    department TEXT NOT NULL DEFAULT 'general',
+    clearance TEXT NOT NULL DEFAULT 'internal',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS audit_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -100,9 +132,22 @@ def connect(db_path: Path) -> sqlite3.Connection:
     return connection
 
 
+def _ensure_column(connection: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    existing = {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
+    if column not in existing:
+        connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
 def init_db(db_path: Path) -> None:
     with connect(db_path) as connection:
         connection.executescript(SCHEMA)
+        # Lightweight in-place migrations for databases created by earlier versions.
+        _ensure_column(connection, "documents", "department", "TEXT NOT NULL DEFAULT 'general'")
+        _ensure_column(connection, "documents", "classification", "TEXT NOT NULL DEFAULT 'internal'")
+        _ensure_column(connection, "documents", "uploaded_by", "TEXT NOT NULL DEFAULT 'system'")
+        _ensure_column(connection, "tickets", "department", "TEXT NOT NULL DEFAULT 'engineering'")
+        _ensure_column(connection, "pending_actions", "thread_id", "TEXT")
+        _ensure_column(connection, "pending_actions", "tool_call_id", "TEXT")
 
 
 def get_meta(db_path: Path, key: str) -> str | None:
@@ -120,11 +165,32 @@ def set_meta(db_path: Path, key: str, value: str) -> None:
         )
 
 
-def list_documents(db_path: Path) -> list[dict]:
+def list_documents(
+    db_path: Path,
+    *,
+    departments: list[str] | None = None,
+    classifications: list[str] | None = None,
+) -> list[dict]:
+    """List documents, optionally limited to visible departments/classifications."""
+    clauses: list[str] = []
+    params: list = []
+    if departments is not None:
+        if not departments:
+            return []
+        clauses.append(f"department IN ({', '.join('?' for _ in departments)})")
+        params.extend(departments)
+    if classifications is not None:
+        if not classifications:
+            return []
+        clauses.append(f"classification IN ({', '.join('?' for _ in classifications)})")
+        params.extend(classifications)
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
     with connect(db_path) as connection:
         rows = connection.execute(
-            "SELECT id, filename, mime, size_bytes, sha256, num_chunks, created_at "
-            "FROM documents ORDER BY created_at DESC, id DESC"
+            "SELECT id, filename, mime, size_bytes, sha256, num_chunks, created_at, "
+            "department, classification, uploaded_by "
+            f"FROM documents {where}ORDER BY created_at DESC, id DESC",
+            params,
         ).fetchall()
     return [dict(row) for row in rows]
 
@@ -145,8 +211,8 @@ def insert_document(db_path: Path, document: dict, chunks: list[dict]) -> list[i
     """Insert a document and its chunks; returns chunk ids ordered by chunk_index."""
     with connect(db_path) as connection:
         connection.execute(
-            "INSERT INTO documents (id, filename, mime, size_bytes, sha256, num_chunks, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO documents (id, filename, mime, size_bytes, sha256, num_chunks, created_at, "
+            "department, classification, uploaded_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 document["id"],
                 document["filename"],
@@ -155,6 +221,9 @@ def insert_document(db_path: Path, document: dict, chunks: list[dict]) -> list[i
                 document["sha256"],
                 document["num_chunks"],
                 document["created_at"],
+                document.get("department") or "general",
+                document.get("classification") or "internal",
+                document.get("uploaded_by") or "system",
             ),
         )
         connection.executemany(
@@ -189,11 +258,40 @@ def delete_document(db_path: Path, doc_id: str) -> bool:
 
 def fetch_all_chunks(db_path: Path) -> list[dict]:
     """Load chunks for BM25 and result assembly (fine for an MVP corpus)."""
+    return fetch_chunks(db_path)
+
+
+def fetch_chunks(
+    db_path: Path,
+    *,
+    departments: list[str] | None = None,
+    classifications: list[str] | None = None,
+) -> list[dict]:
+    """Load chunks joined with document ACL columns, optionally filtered.
+
+    The BM25 side must be restricted to the same visible set as Qdrant, otherwise
+    restricted documents could still leak through lexical retrieval.
+    """
+    clauses: list[str] = []
+    params: list = []
+    if departments is not None:
+        if not departments:
+            return []
+        clauses.append(f"d.department IN ({', '.join('?' for _ in departments)})")
+        params.extend(departments)
+    if classifications is not None:
+        if not classifications:
+            return []
+        clauses.append(f"d.classification IN ({', '.join('?' for _ in classifications)})")
+        params.extend(classifications)
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
     with connect(db_path) as connection:
         rows = connection.execute(
             "SELECT c.id, c.doc_id, c.chunk_index, c.content, c.page, c.section, "
-            "c.tokens_json, d.filename "
-            "FROM chunks c JOIN documents d ON d.id = c.doc_id ORDER BY c.id"
+            "c.tokens_json, d.filename, d.department, d.classification, d.uploaded_by "
+            "FROM chunks c JOIN documents d ON d.id = c.doc_id "
+            f"{where}ORDER BY c.id",
+            params,
         ).fetchall()
     chunks: list[dict] = []
     for row in rows:
@@ -259,8 +357,8 @@ def seed_demo_tickets(db_path: Path) -> None:
             return
         now = _iso(_now())
         connection.executemany(
-            "INSERT INTO tickets (id, title, description, priority, status, requester, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO tickets (id, title, description, priority, status, requester, created_at, department) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (
                     item["id"],
@@ -270,16 +368,31 @@ def seed_demo_tickets(db_path: Path) -> None:
                     item["status"],
                     item["requester"],
                     now,
+                    item.get("department") or "engineering",
                 )
                 for item in DEMO_TICKETS
             ],
         )
 
 
-def list_tickets(db_path: Path, limit: int = 50) -> list[dict]:
+def list_tickets(
+    db_path: Path,
+    limit: int = 50,
+    *,
+    departments: list[str] | None = None,
+) -> list[dict]:
+    clauses: list[str] = []
+    params: list = []
+    if departments is not None:
+        if not departments:
+            return []
+        clauses.append(f"department IN ({', '.join('?' for _ in departments)})")
+        params.extend(departments)
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    params.append(max(1, int(limit)))
     with connect(db_path) as connection:
         rows = connection.execute(
-            "SELECT * FROM tickets ORDER BY created_at DESC, id DESC LIMIT ?", (max(1, int(limit)),)
+            f"SELECT * FROM tickets {where}ORDER BY created_at DESC, id DESC LIMIT ?", params
         ).fetchall()
     return [dict(row) for row in rows]
 
@@ -300,6 +413,7 @@ def _insert_ticket(
     description: str = "",
     priority: str = "P2",
     requester: str = "demo-user",
+    department: str = "engineering",
 ) -> dict:
     title = str(title or "").strip()
     if not title:
@@ -313,6 +427,7 @@ def _insert_ticket(
     if priority not in {"P1", "P2", "P3"}:
         raise ValueError("工单优先级只能是 P1 / P2 / P3")
     requester = str(requester or "demo-user").strip()[:60] or "demo-user"
+    department = str(department or "engineering").strip().lower()[:32] or "engineering"
 
     row = connection.execute(
         "SELECT MAX(CAST(SUBSTR(id, 5) AS INTEGER)) AS n FROM tickets WHERE id LIKE 'INC-%'"
@@ -326,10 +441,11 @@ def _insert_ticket(
         "status": "open",
         "requester": requester,
         "created_at": _iso(_now()),
+        "department": department,
     }
     connection.execute(
-        "INSERT INTO tickets (id, title, description, priority, status, requester, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO tickets (id, title, description, priority, status, requester, created_at, department) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (
             ticket["id"],
             ticket["title"],
@@ -338,6 +454,7 @@ def _insert_ticket(
             ticket["status"],
             ticket["requester"],
             ticket["created_at"],
+            ticket["department"],
         ),
     )
     return ticket
@@ -350,11 +467,17 @@ def create_ticket(
     description: str = "",
     priority: str = "P2",
     requester: str = "demo-user",
+    department: str = "engineering",
 ) -> dict:
     """Direct ticket creation (used by confirmation flow and tests)."""
     with connect(db_path) as connection:
         ticket = _insert_ticket(
-            connection, title=title, description=description, priority=priority, requester=requester
+            connection,
+            title=title,
+            description=description,
+            priority=priority,
+            requester=requester,
+            department=department,
         )
     return ticket
 
@@ -407,6 +530,8 @@ def create_pending_action(
     args: dict,
     actor: str = "demo-user",
     ttl_seconds: int = 600,
+    thread_id: str | None = None,
+    tool_call_id: str | None = None,
 ) -> dict:
     """Persist a write action awaiting explicit human confirmation (never executed yet)."""
     now = _now()
@@ -418,11 +543,14 @@ def create_pending_action(
         "status": "pending",
         "created_at": _iso(now),
         "expires_at": _iso(now + timedelta(seconds=max(30, int(ttl_seconds)))),
+        "thread_id": thread_id,
+        "tool_call_id": tool_call_id,
     }
     with connect(db_path) as connection:
         connection.execute(
-            "INSERT INTO pending_actions (id, tool, args_json, actor, status, created_at, expires_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO pending_actions "
+            "(id, tool, args_json, actor, status, created_at, expires_at, thread_id, tool_call_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 pending["id"],
                 pending["tool"],
@@ -431,6 +559,8 @@ def create_pending_action(
                 pending["status"],
                 pending["created_at"],
                 pending["expires_at"],
+                pending.get("thread_id"),
+                pending.get("tool_call_id"),
             ),
         )
     return pending
@@ -476,9 +606,19 @@ def confirm_action(
                 "tool": action["tool"],
                 "result": result,
                 "ticket": (result or {}).get("ticket"),
+                "thread_id": action.get("thread_id"),
+                "tool_call_id": action.get("tool_call_id"),
+                "action_actor": action.get("actor"),
             }
-        if status in {"rejected", "expired"}:
-            return {"status": status, "id": confirmation_id, "tool": action["tool"]}
+        if status in {"rejected", "expired", "expired"}:
+            return {
+                "status": status,
+                "id": confirmation_id,
+                "tool": action["tool"],
+                "thread_id": action.get("thread_id"),
+                "tool_call_id": action.get("tool_call_id"),
+                "action_actor": action.get("actor"),
+            }
         if now > datetime.fromisoformat(action["expires_at"]):
             connection.execute(
                 "UPDATE pending_actions SET status = 'expired' WHERE id = ?", (confirmation_id,)
@@ -490,7 +630,14 @@ def confirm_action(
                 {"confirmation_id": confirmation_id, "approve": approve},
                 "expired",
             )
-            return {"status": "expired", "id": confirmation_id, "tool": action["tool"]}
+            return {
+                "status": "expired",
+                "id": confirmation_id,
+                "tool": action["tool"],
+                "thread_id": action.get("thread_id"),
+                "tool_call_id": action.get("tool_call_id"),
+                "action_actor": action.get("actor"),
+            }
 
         conf_actor = (actor or action["actor"] or "demo-user")[:60]
         if not approve:
@@ -504,7 +651,14 @@ def confirm_action(
                 {"confirmation_id": confirmation_id, "tool": action["tool"], "approve": False},
                 "rejected",
             )
-            return {"status": "rejected", "id": confirmation_id, "tool": action["tool"]}
+            return {
+                "status": "rejected",
+                "id": confirmation_id,
+                "tool": action["tool"],
+                "thread_id": action.get("thread_id"),
+                "tool_call_id": action.get("tool_call_id"),
+                "action_actor": action.get("actor"),
+            }
 
         args = json.loads(action["args_json"])
         if action["tool"] != "create_ticket":
@@ -529,6 +683,7 @@ def confirm_action(
             description=args.get("description", ""),
             priority=args.get("priority", "P2"),
             requester=action["actor"],
+            department=args.get("department", "engineering"),
         )
         result = {"ticket": ticket}
         connection.execute(
@@ -548,6 +703,9 @@ def confirm_action(
             "tool": action["tool"],
             "result": result,
             "ticket": ticket,
+            "thread_id": action.get("thread_id"),
+            "tool_call_id": action.get("tool_call_id"),
+            "action_actor": action.get("actor"),
         }
 
 
@@ -697,3 +855,145 @@ def query_stats(db_path: Path) -> dict:
             "positive_rate": round(feedback["up"] / fb_total, 3) if fb_total else None,
         },
     }
+
+
+def usage_since(db_path: Path, since_iso: str) -> dict:
+    """Aggregate request count/tokens/cost since an ISO timestamp (for daily budgets)."""
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT COUNT(*) AS requests, "
+            "COALESCE(SUM(input_tokens), 0) AS input_tokens, "
+            "COALESCE(SUM(output_tokens), 0) AS output_tokens, "
+            "COALESCE(SUM(cost), 0) AS cost "
+            "FROM query_logs WHERE ts >= ?",
+            (since_iso,),
+        ).fetchone()
+    return {
+        "requests": int(row["requests"] or 0),
+        "input_tokens": int(row["input_tokens"] or 0),
+        "output_tokens": int(row["output_tokens"] or 0),
+        "cost": round(float(row["cost"] or 0.0), 6),
+    }
+
+
+# --------------------------------------------------------------------------
+# v0.5 identity: users + hashed session tokens
+# --------------------------------------------------------------------------
+
+def count_users(db_path: Path) -> int:
+    with connect(db_path) as connection:
+        return int(connection.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+
+
+def create_user(
+    db_path: Path,
+    *,
+    username: str,
+    password_hash: str,
+    display_name: str = "",
+    role: str = "member",
+    department: str = "general",
+    clearance: str = "internal",
+    active: bool = True,
+) -> dict:
+    username = str(username or "").strip().lower()
+    if not username:
+        raise ValueError("用户名不能为空")
+    with connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO users (username, password_hash, display_name, role, department, clearance, active, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                username,
+                password_hash,
+                display_name or username,
+                role,
+                department,
+                clearance,
+                1 if active else 0,
+                _iso(_now()),
+            ),
+        )
+    return get_user(db_path, username)
+
+
+def get_user(db_path: Path, username: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM users WHERE username = ?", (str(username or "").strip().lower(),)
+        ).fetchone()
+    if not row:
+        return None
+    item = dict(row)
+    item["active"] = bool(item.get("active"))
+    return item
+
+
+def insert_session(db_path: Path, token_hash: str, username: str, expires_at: str) -> None:
+    with connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO sessions (token_hash, username, created_at, expires_at) VALUES (?, ?, ?, ?)",
+            (token_hash, username, _iso(_now()), expires_at),
+        )
+
+
+def get_session(db_path: Path, token_hash: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM sessions WHERE token_hash = ?", (token_hash,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def delete_session(db_path: Path, token_hash: str) -> None:
+    with connect(db_path) as connection:
+        connection.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+
+
+# --------------------------------------------------------------------------
+# v0.5 multi-turn agent threads (durable conversation state per thread)
+# --------------------------------------------------------------------------
+
+def get_thread(db_path: Path, thread_id: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM agent_threads WHERE thread_id = ?", (str(thread_id or ""),)
+        ).fetchone()
+    if not row:
+        return None
+    item = dict(row)
+    item["messages"] = json.loads(item.pop("messages_json") or "[]")
+    item["citations"] = json.loads(item.pop("citations_json") or "[]")
+    return item
+
+
+def save_thread(
+    db_path: Path,
+    *,
+    thread_id: str,
+    actor: str,
+    messages: list[dict],
+    citations: list[dict],
+    pending_id: str | None = None,
+    status: str | None = None,
+) -> None:
+    now = _iso(_now())
+    messages_json = json.dumps(messages, ensure_ascii=False)
+    citations_json = json.dumps(citations, ensure_ascii=False)
+    with connect(db_path) as connection:
+        existing = connection.execute(
+            "SELECT created_at FROM agent_threads WHERE thread_id = ?", (thread_id,)
+        ).fetchone()
+        if existing:
+            connection.execute(
+                "UPDATE agent_threads SET actor = ?, messages_json = ?, citations_json = ?, "
+                "pending_id = ?, status = ?, updated_at = ? WHERE thread_id = ?",
+                (actor, messages_json, citations_json, pending_id, status, now, thread_id),
+            )
+        else:
+            connection.execute(
+                "INSERT INTO agent_threads "
+                "(thread_id, actor, messages_json, citations_json, pending_id, status, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (thread_id, actor, messages_json, citations_json, pending_id, status, now, now),
+            )
