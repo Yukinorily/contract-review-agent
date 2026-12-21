@@ -1,11 +1,60 @@
 # 企业知识库、Agent 与合同审核 MVP（v0.6）
 
-一个可离线运行、也能接真实模型的企业 AI 应用：
-上传 TXT / Markdown / PDF / DOCX → 解析切块 → Embedding → **Qdrant 向量 + SQLite** → **BM25 + 向量混合检索（RRF）** → 带引用回答；
-在此之上提供 **LangGraph Agent**（知识检索 / 查工单 / 创建工单，写操作必须由审批人确认并可在确认后继续会话）、**v0.5 安全与治理**（本地登录 + RBAC、部门/密级 ACL、工具级授权、注入筛查、限流、每日预算、多轮会话、SSE 流式），以及 **v0.6 合同审核主场景**（条款解析、审查规则库 + 启发式 + LLM、逐字引用校验、缺失条款检测、人工复核、报告导出）。
+一个可离线运行、也能接真实模型的企业 AI 应用，也是面向「AI 应用开发工程师」岗位的作品集项目：
+
+- **知识库 / RAG**：上传 TXT / Markdown / PDF / DOCX → 解析切块 → Embedding → Qdrant + SQLite → BM25 + 向量混合检索（RRF）→ 带引用回答
+- **LangGraph Agent**：知识检索 / 查工单 / 创建工单，写操作必须由审批人确认并可在确认后继续会话
+- **安全与治理**：本地登录 + RBAC、部门/密级 ACL、工具级授权、注入筛查、限流、每日预算、多轮会话、SSE 流式
+- **合同审核**：条款解析、规则库 + 启发式 + LLM 审查、逐字引用校验、缺失条款检测、人工复核、报告导出
+
+**在线仓库**：<https://github.com/Yukinorily/contract-review-agent> · **技术栈**：Python 3.12 · FastAPI · LangGraph · Qdrant · SQLite · DashScope `qwen-plus` / `text-embedding-v4` · 原生 HTML/CSS/JS · pytest · GitHub Actions · Docker
+
+- **50** 个 pytest 测试；检索 30 题评测门禁；合同规则离线评测门禁
+- GitHub Actions CI 已实际通过（pytest + 两套离线门禁 + Docker 构建 + 容器烟雾测试）
+- 真实模型链路已实测（`text-embedding-v4` 1024 维 + `qwen-plus`）；无 Key 时自动降级为 `local_hash` 与离线片段模式
 
 > 学习型项目，不是生产系统，也不提供法律意见。已实测与未实测的边界都写在「当前限制」里。
-> 当前工作区的 `mvp/.env` 已配置 DashScope（`text-embedding-v4` + `qwen-plus`），该文件已 gitignore；没有 Key 时会自动回退到 `local_hash` 演示向量与离线片段回答。
+> 当前工作区的 `mvp/.env` 已配置 DashScope，该文件已 gitignore；没有 Key 时会自动回退到 `local_hash` 演示向量与离线片段回答。
+
+## 界面截图
+
+### 1. 登录与 RBAC
+
+本地账号登录（PBKDF2 密码哈希 + Bearer 会话）；演示账号点击可填入，登录后接口按角色与部门/密级授权。
+
+![登录页](docs/screenshots/01-login.png)
+
+### 2. Agent 助手：工具调用
+
+LangGraph Agent 调用 `get_ticket` 查询工单，界面显示工具轨迹、调用步数、耗时与 token。
+
+![Agent 助手 · 工单查询](docs/screenshots/02-agent-assistant.png)
+
+### 3. Agent 写操作：人工确认
+
+`create_ticket` 是写操作，Agent 不会直接执行：先暂停并生成待确认卡片，只有审批人/管理员确认后才写入，并在确认后继续生成后续回答。
+
+![Agent 助手 · 人工确认](docs/screenshots/03-agent-confirm.png)
+
+### 4. 知识库问答：混合检索 + 引用溯源
+
+BM25 + Qdrant 向量 RRF 融合检索，回答带 `[n]` 引用；展开可查看原文片段、章节与 BM25/向量/RRF 分数；支持 SSE 流式回答。
+
+![知识库问答](docs/screenshots/04-knowledge-qa.png)
+
+### 5. 合同审核：审查概览
+
+上传中文采购/服务合同（默认甲方视角）→ 条款级解析 → 规则库 + 启发式 + LLM 审查 → 风险清单；每条发现带原文逐字引用，并由服务端回填合同原文精确切片。
+
+![合同审核 · 审查概览](docs/screenshots/05-contract-review.png)
+
+### 6. 合同审核：逐条人工复核与条款定位
+
+风险按高/中/低排序；可接受 / 驳回 / 填写复核备注、点击「定位条款」跳到原文；审查结果可导出 Markdown 报告。
+
+![合同审核 · 风险发现与人工复核](docs/screenshots/06-contract-findings.png)
+
+> 截图来自本地演示库与合成合同样例（`sample_contracts/`），审查结果由真实 `qwen-plus` 生成；登录页中的演示账号密码仅用于本地演示。
 
 ## 现在能做什么
 
@@ -84,10 +133,10 @@
 ### 工程化与持续优化（v0.4.1）
 
 - **Git**：`mvp/` 已初始化（`main`）；`.env` / `data/` / `.venv` 已忽略
-- **CI 配置**：`.github/workflows/ci.yml`（pytest + 离线评测门禁；**未 push 到 GitHub 实际运行**）
+- **CI/CD**：`.github/workflows/ci.yml` 已在 GitHub Actions 实际跑通（pytest + 两套离线评测门禁 + Docker 构建 + 容器烟雾测试）；另有 `release-image.yml`（tag/手动发布 GHCR）与 `live-eval.yml`（手动真实模型评测），见「上传 GitHub 与 CI/CD」
 - **请求日志与指标**（`query_logs`）：kind、actor、prompt 版本、mode/status、模型、延迟拆分、输入/输出 token、费用估算、步数/工具次数、引用数、warning、反馈、meta；`/api/logs`、`/api/stats`（含今日用量与限额）
 - **用户反馈**：`POST /api/logs/{log_id}/feedback`；前台每条回答「有用 / 没用」
-- **Prompt 版本**：`app/prompts.py`（当前 `2026-12-17.r1`，含注入防护措辞），可用 `MVP_PROMPT_VERSION` 覆盖
+- **Prompt 版本**：`app/prompts.py`（RAG/Agent `PROMPT_VERSION=2026-12-21.r1`，合同 `CONTRACT_REVIEW_PROMPT_VERSION=2026-12-21.r1`，含注入防护措辞），可用 `MVP_PROMPT_VERSION` 覆盖
 - **费用估算**：`MVP_LLM_PRICE_INPUT_PER_1M` / `MVP_LLM_PRICE_OUTPUT_PER_1M` / `MVP_COST_CURRENCY`，默认 0 只记 token 不计价
 - **评测**：`run_eval.py` 30 题检索门禁；`run_answer_eval.py` 可选 LLM-as-judge（faithfulness / citation_support / answer_relevance）
 
@@ -408,6 +457,7 @@ mvp/
 ├─ sample_contracts/     # 3 份合成合同（含风险 / 缺条款 / 较完整对照）
 ├─ eval/questions.json   # 30 条检索评测问题
 ├─ eval/contract_cases.json  # 合同审核评测样例与期望规则
+├─ docs/screenshots/     # README 界面截图（登录 / Agent / 人工确认 / 知识问答 / 合同审核）
 ├─ scripts/              # seed_samples.py / run_eval.py / run_answer_eval.py / run_contract_eval.py / reindex.py
 ├─ tests/                # 50 个 pytest（含 test_security.py / test_v05_agent_stream.py / test_contracts.py）
 ├─ .github/workflows/ci.yml            # pytest + 两套离线评测门禁 + Docker 构建烟雾测试
