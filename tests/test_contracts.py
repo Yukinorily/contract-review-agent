@@ -12,8 +12,8 @@ from app import store
 from app.config import Settings
 from app.main import create_app
 
-MVP_DIR = Path(__file__).resolve().parent.parent
-SAMPLE_DIR = MVP_DIR / "sample_contracts"
+APP_DIR = Path(__file__).resolve().parent.parent
+SAMPLE_DIR = APP_DIR / "sample_contracts"
 
 
 def make_settings(tmp_path, **overrides):

@@ -247,7 +247,7 @@ def init_db(db_path: Path) -> None:
         _ensure_column(connection, "tickets", "department", "TEXT NOT NULL DEFAULT 'engineering'")
         _ensure_column(connection, "pending_actions", "thread_id", "TEXT")
         _ensure_column(connection, "pending_actions", "tool_call_id", "TEXT")
-        # v0.7 contract review migrations
+        # v1.0 contract review migrations
         _ensure_column(connection, "contracts", "previous_contract_id", "TEXT")
         _ensure_column(connection, "contracts", "tracked_changes", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(connection, "contract_reviews", "dropped_invalid", "INTEGER NOT NULL DEFAULT 0")
@@ -368,7 +368,7 @@ def delete_document(db_path: Path, doc_id: str) -> bool:
 
 
 def fetch_all_chunks(db_path: Path) -> list[dict]:
-    """Load chunks for BM25 and result assembly (fine for an MVP corpus)."""
+    """Load chunks for BM25 and result assembly (fine for small and medium corpora)."""
     return fetch_chunks(db_path)
 
 
@@ -1384,7 +1384,7 @@ def set_finding_decision(
 
 
 # --------------------------------------------------------------------------
-# v0.7 contract review helpers: cache, async jobs, analytics
+# v1.0 contract review helpers: cache, async jobs, analytics
 # --------------------------------------------------------------------------
 
 def find_contract_review_by_cache_key(db_path: Path, cache_key: str) -> dict | None:

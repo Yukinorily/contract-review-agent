@@ -153,4 +153,4 @@ def test_build_provider_selection():
         build_embedding_provider(Settings(db_path=Path("x.db"), embedding_provider="nope"))
         raise AssertionError("should raise")
     except EmbeddingError as exc:
-        assert "未知的 MVP_EMBEDDING_PROVIDER" in str(exc)
+        assert "未知的 APP_EMBEDDING_PROVIDER" in str(exc)

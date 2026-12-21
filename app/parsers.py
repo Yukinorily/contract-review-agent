@@ -1,4 +1,4 @@
-"""Document parsers for the MVP: txt / md / pdf / docx -> pages with metadata."""
+"""Document parsers: txt / md / pdf / docx -> pages with metadata."""
 from __future__ import annotations
 
 import re
@@ -142,5 +142,5 @@ def parse_document(filename: str, data: bytes) -> list[ParsedPage]:
         pages = [ParsedPage(text=_decode_text(data))]
 
     if not any(page.text.strip() for page in pages):
-        raise ValueError("未从文档中解析出文本（可能是扫描件或空文档，MVP 暂不支持 OCR）")
+        raise ValueError("未从文档中解析出文本（可能是扫描件或空文档，当前版本暂不支持 OCR）")
     return pages

@@ -1,4 +1,4 @@
-"""Contract review evaluation over synthetic sample contracts (v0.6 → v0.7).
+"""Contract review evaluation over synthetic sample contracts (v0.6 → v1.0).
 
 Metrics (rule-level, coarse):
 - issue recall: fraction of expected risk rules that produced at least one finding;
@@ -23,15 +23,15 @@ import sys
 import tempfile
 from pathlib import Path
 
-MVP_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(MVP_DIR))
+APP_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(APP_DIR))
 
 from app import contracts, store  # noqa: E402
 from app.config import Settings  # noqa: E402
 
 
 def run_case(settings: Settings, case: dict) -> dict:
-    path = MVP_DIR / "sample_contracts" / case["file"]
+    path = APP_DIR / "sample_contracts" / case["file"]
     # ignore_cleanup_errors: Windows may keep the SQLite file handle briefly after the last query
     with tempfile.TemporaryDirectory(prefix="contract_eval_", ignore_cleanup_errors=True) as tmp:
         work = Path(tmp) / "app.db"
@@ -130,7 +130,7 @@ def main() -> None:
     settings = Settings.from_env()
     if args.rules_only:
         settings = dataclasses.replace(settings, llm_api_key="")
-    cases = json.loads((MVP_DIR / "eval" / "contract_cases.json").read_text(encoding="utf-8"))
+    cases = json.loads((APP_DIR / "eval" / "contract_cases.json").read_text(encoding="utf-8"))
     if args.limit > 0:
         cases = cases[: args.limit]
     print(f"模式：{'仅规则/启发式（无 LLM）' if args.rules_only else '真实 LLM + 规则'} | 样本合同：{len(cases)} 份")

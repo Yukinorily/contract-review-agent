@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 
 WORKDIR /app
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 MVP_DB_PATH=/data/app.db
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 APP_DB_PATH=/data/app.db
 
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt

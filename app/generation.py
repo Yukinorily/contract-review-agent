@@ -66,7 +66,7 @@ def _extractive_answer(hits: list[dict]) -> str:
         clipped = snippet[:260] + ("…" if len(snippet) > 260 else "")
         lines.append(f"[{number}] {clipped}")
     lines.append("")
-    lines.append("配置 MVP_LLM_API_KEY（以及 MVP_LLM_BASE_URL / MVP_LLM_MODEL）后，将基于以上资料生成归纳回答。")
+    lines.append("配置 APP_LLM_API_KEY（以及 APP_LLM_BASE_URL / APP_LLM_MODEL）后，将基于以上资料生成归纳回答。")
     return "\n".join(lines)
 
 

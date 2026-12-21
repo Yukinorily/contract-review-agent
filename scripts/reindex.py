@@ -1,6 +1,6 @@
 """Rebuild the embedding index (SQLite chunks -> embeddings -> Qdrant).
 
-Run this after changing MVP_EMBEDDING_* / switching between local_hash and a real
+Run this after changing APP_EMBEDDING_* / switching between local_hash and a real
 embedding service. The FastAPI app also does this automatically on startup when
 it detects a signature or point-count mismatch.
 """
@@ -10,8 +10,8 @@ import json
 import sys
 from pathlib import Path
 
-MVP_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(MVP_DIR))
+APP_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(APP_DIR))
 
 from app import store  # noqa: E402
 from app.config import Settings  # noqa: E402

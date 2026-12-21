@@ -4,7 +4,7 @@ Two modes:
 - local embedded (default): ``QdrantClient(path=...)``; no Docker/server needed.
   The local path is locked while open, so every operation opens and closes its own
   client under a process-level lock. Use a single uvicorn worker in this mode.
-- remote server: set ``MVP_QDRANT_URL`` (+ optional ``MVP_QDRANT_API_KEY``);
+- remote server: set ``APP_QDRANT_URL`` (+ optional ``APP_QDRANT_API_KEY``);
   required for multi-worker / multi-process deployments.
 """
 from __future__ import annotations

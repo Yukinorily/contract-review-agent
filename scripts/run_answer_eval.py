@@ -23,8 +23,8 @@ from pathlib import Path
 
 import httpx
 
-MVP_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(MVP_DIR))
+APP_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(APP_DIR))
 
 from app import store  # noqa: E402
 from app.config import Settings  # noqa: E402
@@ -92,13 +92,13 @@ def main() -> None:
 
     settings = Settings.from_env()
     if not settings.llm_enabled:
-        print("未配置 LLM（MVP_LLM_API_KEY），无法运行 LLM-as-judge 评测。")
+        print("未配置 LLM（APP_LLM_API_KEY），无法运行 LLM-as-judge 评测。")
         sys.exit(2)
     store.init_db(settings.db_path)
     provider = build_embedding_provider(settings)
     vector_store = make_vector_store(settings, provider)
     ensure_index(settings, provider, vector_store)
-    questions = json.loads((MVP_DIR / "eval" / "questions.json").read_text(encoding="utf-8"))
+    questions = json.loads((APP_DIR / "eval" / "questions.json").read_text(encoding="utf-8"))
     sample = questions[: max(1, args.limit)]
 
     print(f"评委模型：{settings.llm_model} | 生成/Embedding：{provider.name}/{provider.model} | 样本：{len(sample)} 题")

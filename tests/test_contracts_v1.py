@@ -1,4 +1,4 @@
-"""v0.7 contract review tests: executable revisions, validators, PII redaction,
+"""v1.0 contract review tests: executable revisions, validators, PII redaction,
 consistency checks, NDA playbook, cache, async jobs, diff, redline DOCX, RBAC/analytics."""
 from __future__ import annotations
 
@@ -16,8 +16,8 @@ from app.config import Settings
 from app.main import create_app
 from app.redaction import redact, restore
 
-MVP_DIR = Path(__file__).resolve().parent.parent
-SAMPLE_DIR = MVP_DIR / "sample_contracts"
+APP_DIR = Path(__file__).resolve().parent.parent
+SAMPLE_DIR = APP_DIR / "sample_contracts"
 
 
 def make_settings(tmp_path, **overrides):

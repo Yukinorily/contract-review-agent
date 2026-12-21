@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>企业知识库助手 · MVP</title>
+  <title>企业知识库与合同审核平台</title>
   <style>
     :root {
       --bg: #f4f5f7;
@@ -223,8 +223,8 @@
 <body class="logged-out">
   <div id="loginScreen" class="login-screen">
     <form id="loginForm" class="login-card">
-      <h2>企业知识库助手</h2>
-      <div class="login-sub">MVP v0.7 · 本地账号登录 · RBAC（含法务复核）· 部门/密级文档权限 · 合同审核/修订稿</div>
+      <h2>企业知识库与合同审核平台</h2>
+      <div class="login-sub">v1.0.0 · 本地账号登录 · RBAC（含法务复核）· 部门/密级文档权限 · 合同审核/修订稿</div>
       <label>用户名<input id="loginUser" autocomplete="username" placeholder="如 alice" /></label>
       <label>密码<input id="loginPass" type="password" autocomplete="current-password" placeholder="演示密码见下方" /></label>
       <button class="btn" type="submit" id="loginBtn">登录</button>
@@ -245,8 +245,8 @@
       <div class="brand">
         <div class="logo">KB</div>
         <div>
-          <h1>企业知识库助手</h1>
-          <div class="subtitle">Agent + RAG + 合同审核 MVP v0.7 · 法务复核角色 · 可执行修订/Word 修订稿 · 独立校验/PII 脱敏/异步任务 · 版本对比/规则统计</div>
+          <h1>企业知识库与合同审核平台</h1>
+          <div class="subtitle">Agent + RAG + 合同审核 v1.0.0 · 法务复核角色 · 可执行修订/Word 修订稿 · 独立校验/PII 脱敏/异步任务 · 版本对比/规则统计</div>
         </div>
       </div>
       <div class="header-right">
@@ -364,11 +364,11 @@
         </div>
       </main>
     </div>
-    <div class="footnote">MVP 0.7 · 法务复核/审批/管理员可复核 · 修订稿为 Word 原生修订（须法务复核）· 审查接口异步执行 · 仅作初审辅助，不构成法律意见</div>
+    <div class="footnote">v1.0.0 · 法务复核/审批/管理员可复核 · 修订稿为 Word 原生修订（须法务复核）· 审查接口异步执行 · 仅作初审辅助，不构成法律意见</div>
   </div>
 
   <script>
-    const TOKEN_KEY = "mvp_token";
+    const TOKEN_KEY = "cr_token";
     const state = { docs: [], busy: false, health: null, mode: "agent", token: localStorage.getItem(TOKEN_KEY) || "", user: null, threadId: newThreadId(), contracts: [], currentContractId: null, contractDetail: null, contractBusy: false, contractDiff: null };
     const STANCE_LABELS = { party_a: "甲方视角", party_b: "乙方视角" };
     const SEVERITY_LABELS = { high: "高风险", medium: "中风险", low: "低风险" };

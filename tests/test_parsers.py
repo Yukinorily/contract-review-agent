@@ -62,7 +62,7 @@ def test_parse_document_rejects_unsupported_and_blank():
 
 def test_parse_pdf_bytes_minimal(tmp_path=None):
     # Build a minimal one-page PDF containing text, then parse it with pypdf.
-    stream = b"BT /F1 12 Tf 20 100 Td (Hello PDF MVP) Tj ET"
+    stream = b"BT /F1 12 Tf 20 100 Td (Hello PDF Demo) Tj ET"
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -84,4 +84,4 @@ def test_parse_pdf_bytes_minimal(tmp_path=None):
     )
     pages = parse_document("sample.pdf", bytes(pdf))
     assert len(pages) == 1 and pages[0].page == 1
-    assert "Hello PDF MVP" in pages[0].text
+    assert "Hello PDF Demo" in pages[0].text

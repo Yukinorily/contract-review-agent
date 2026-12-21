@@ -4,8 +4,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-MVP_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(MVP_DIR))
+APP_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(APP_DIR))
 
 from app import store  # noqa: E402
 from app.config import Settings  # noqa: E402
@@ -27,7 +27,7 @@ def main() -> None:
     print(f"Qdrant：{vector_store.mode} / collection={vector_store.collection}")
     print(f"启动索引检查：{startup}")
 
-    sample_dir = MVP_DIR / "sample_docs"
+    sample_dir = APP_DIR / "sample_docs"
     paths = sorted(p for p in sample_dir.iterdir() if p.is_file() and p.suffix.lower() in SUPPORTED_EXTENSIONS)
     if not paths:
         print(f"未找到样例文档：{sample_dir}")

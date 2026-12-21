@@ -85,10 +85,10 @@ class OpenAICompatibleEmbedding(EmbeddingProvider):
     ) -> None:
         if not api_key.strip():
             raise EmbeddingError(
-                "已选择 openai_compatible Embedding，但缺少 API Key（MVP_EMBEDDING_API_KEY）"
+                "已选择 openai_compatible Embedding，但缺少 API Key（APP_EMBEDDING_API_KEY）"
             )
         if not base_url.strip():
-            raise EmbeddingError("缺少 Embedding 服务地址（MVP_EMBEDDING_BASE_URL）")
+            raise EmbeddingError("缺少 Embedding 服务地址（APP_EMBEDDING_BASE_URL）")
         self.base_url = base_url.rstrip("/")
         self._api_key = api_key.strip()
         self.model = model.strip()
@@ -180,7 +180,7 @@ def build_embedding_provider(settings: Settings) -> EmbeddingProvider:
             dimensions=settings.embedding_dimensions,
         )
     raise EmbeddingError(
-        "未知的 MVP_EMBEDDING_PROVIDER："
+        "未知的 APP_EMBEDDING_PROVIDER："
         f"{settings.embedding_provider}（可选 auto / local_hash / openai_compatible）"
     )
 

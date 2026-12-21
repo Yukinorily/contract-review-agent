@@ -1,4 +1,4 @@
-"""Contract review module (v0.7).
+"""Contract review module (v1.0).
 
 Capabilities:
 - clause-level parsing with offsets; deterministic missing-clause checks, regex heuristics
@@ -368,7 +368,7 @@ def heuristic_findings(clauses: list[dict], playbook: dict) -> list[dict]:
     return findings
 
 
-# ------------------------------------------------------- consistency checks (v0.7)
+# ------------------------------------------------------- consistency checks (v1.0)
 def parse_chinese_amount(raw: str) -> float | None:
     """Parse Chinese uppercase money like 伍拾万元整 / 贰拾肆万元整 into yuan."""
     s = (raw or "").strip().replace("人民币", "").replace(" ", "")

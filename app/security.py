@@ -1,8 +1,8 @@
 """Local authentication, RBAC and document-level ACL helpers (v0.5).
 
 This is a self-contained local identity layer (PBKDF2 password hashes + opaque
-session tokens stored hashed in SQLite) meant for the MVP. It is NOT an SSO
-integration; swap it for your IdP / reverse-proxy auth in production.
+session tokens stored hashed in SQLite) for deployments without SSO. It is
+NOT an SSO integration; swap it for your IdP / reverse-proxy auth in production.
 """
 from __future__ import annotations
 

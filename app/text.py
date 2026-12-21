@@ -1,6 +1,6 @@
 """Tokenization helpers shared by BM25 and the local hashed vector channel.
 
-This MVP deliberately avoids a tokenizer dependency:
+This implementation deliberately avoids a tokenizer dependency:
 - ASCII words / numbers -> lowercase tokens
 - CJK runs -> character bigrams (single CJK chars kept only for 1-char runs)
 That is enough for a small Chinese + English enterprise corpus demo.

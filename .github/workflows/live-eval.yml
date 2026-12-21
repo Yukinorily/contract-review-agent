@@ -1,7 +1,7 @@
 name: live-eval
 
 # Optional manual check against real models (consumes API tokens/money).
-# Requires a repository secret: MVP_LLM_API_KEY (or DASHSCOPE_API_KEY).
+# Requires a repository secret: APP_LLM_API_KEY (or DASHSCOPE_API_KEY).
 # Never runs on pull_request or forks automatically.
 
 on:
@@ -11,20 +11,20 @@ permissions:
   contents: read
 
 env:
-  MVP_LLM_BASE_URL: https://dashscope.aliyuncs.com/compatible-mode/v1
-  MVP_LLM_MODEL: qwen-plus
-  MVP_LLM_API_KEY: ${{ secrets.MVP_LLM_API_KEY || secrets.DASHSCOPE_API_KEY }}
-  MVP_EMBEDDING_PROVIDER: openai_compatible
-  MVP_EMBEDDING_BASE_URL: https://dashscope.aliyuncs.com/compatible-mode/v1
-  MVP_EMBEDDING_API_KEY: ${{ secrets.MVP_LLM_API_KEY || secrets.DASHSCOPE_API_KEY }}
-  MVP_EMBEDDING_MODEL: text-embedding-v4
-  MVP_EMBEDDING_DIMENSIONS: "1024"
-  MVP_EMBEDDING_BATCH_SIZE: "10"
-  MVP_VECTOR_SCORE_THRESHOLD: "0.55"
-  MVP_BM25_SCORE_THRESHOLD: "2.5"
-  MVP_DB_PATH: ${{ github.workspace }}/data/live.db
-  MVP_QDRANT_PATH: ${{ github.workspace }}/data/qdrant_live
-  MVP_QDRANT_COLLECTION: live_chunks
+  APP_LLM_BASE_URL: https://dashscope.aliyuncs.com/compatible-mode/v1
+  APP_LLM_MODEL: qwen-plus
+  APP_LLM_API_KEY: ${{ secrets.APP_LLM_API_KEY || secrets.DASHSCOPE_API_KEY }}
+  APP_EMBEDDING_PROVIDER: openai_compatible
+  APP_EMBEDDING_BASE_URL: https://dashscope.aliyuncs.com/compatible-mode/v1
+  APP_EMBEDDING_API_KEY: ${{ secrets.APP_LLM_API_KEY || secrets.DASHSCOPE_API_KEY }}
+  APP_EMBEDDING_MODEL: text-embedding-v4
+  APP_EMBEDDING_DIMENSIONS: "1024"
+  APP_EMBEDDING_BATCH_SIZE: "10"
+  APP_VECTOR_SCORE_THRESHOLD: "0.55"
+  APP_BM25_SCORE_THRESHOLD: "2.5"
+  APP_DB_PATH: ${{ github.workspace }}/data/live.db
+  APP_QDRANT_PATH: ${{ github.workspace }}/data/qdrant_live
+  APP_QDRANT_COLLECTION: live_chunks
 
 jobs:
   live-eval:
@@ -56,10 +56,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Preflight (requires MVP_LLM_API_KEY secret)
+      - name: Preflight (requires APP_LLM_API_KEY secret)
         run: |
-          if [ -z "${MVP_LLM_API_KEY}" ]; then
-            echo "::error::Missing repository secret MVP_LLM_API_KEY (or DASHSCOPE_API_KEY). Add it under Settings > Secrets and variables > Actions."
+          if [ -z "${APP_LLM_API_KEY}" ]; then
+            echo "::error::Missing repository secret APP_LLM_API_KEY (or DASHSCOPE_API_KEY). Add it under Settings > Secrets and variables > Actions."
             exit 1
           fi
 

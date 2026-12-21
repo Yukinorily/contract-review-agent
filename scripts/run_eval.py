@@ -11,8 +11,8 @@ import json
 import sys
 from pathlib import Path
 
-MVP_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(MVP_DIR))
+APP_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(APP_DIR))
 
 from app import store  # noqa: E402
 from app.config import Settings  # noqa: E402
@@ -25,7 +25,7 @@ from app.query_service import effective_threshold, retrieve  # noqa: E402
 
 def evaluate(settings: Settings, provider, vector_store, top_k: int = 3) -> dict:
     """Run the question set and return metrics plus per-question results."""
-    questions = json.loads((MVP_DIR / "eval" / "questions.json").read_text(encoding="utf-8"))
+    questions = json.loads((APP_DIR / "eval" / "questions.json").read_text(encoding="utf-8"))
     hit1 = hitk = 0
     reciprocal_rank = 0.0
     results = []
@@ -81,7 +81,7 @@ def main() -> None:
     ensure_index(settings, provider, vector_store)
 
     if not store.fetch_all_chunks(settings.db_path):
-        for path in sorted((MVP_DIR / "sample_docs").iterdir()):
+        for path in sorted((APP_DIR / "sample_docs").iterdir()):
             if path.suffix.lower() in SUPPORTED_EXTENSIONS:
                 ingest_file(settings, path, provider=provider, vector_store=vector_store)
 
@@ -95,7 +95,7 @@ def main() -> None:
     print(f"Embedding：{provider.name} / {provider.model} (dim={provider.dim})")
     print(f"Qdrant：{vector_store.mode} / {vector_store.collection} / {vector_store.count()} points")
     print(f"向量阈值：{effective_threshold(settings, provider)} | BM25 阈值：{settings.bm25_score_threshold}")
-    print(f"语料：{len(chunks)} 个文本块；评测问题：{len(json.loads((MVP_DIR / 'eval' / 'questions.json').read_text(encoding='utf-8')))} 条；cut-off={args.top_k}\n")
+    print(f"语料：{len(chunks)} 个文本块；评测问题：{len(json.loads((APP_DIR / 'eval' / 'questions.json').read_text(encoding='utf-8')))} 条；cut-off={args.top_k}\n")
 
     report = evaluate(settings, provider, vector_store, top_k=args.top_k)
     for item in report["results"]:

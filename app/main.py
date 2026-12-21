@@ -1,8 +1,11 @@
-"""FastAPI entrypoint for the enterprise knowledge assistant MVP (v0.5).
+"""FastAPI entrypoint for the enterprise knowledge base & contract review platform (v1.0).
 
-v0.5: local login + RBAC, document department/classification ACL enforced in
-both Qdrant and BM25 retrieval, guardrails, rate limiting, daily budget guard,
-multi-turn Agent threads with post-confirmation resume, and SSE streaming.
+v1.0: local login + RBAC, document/contract department & classification ACL
+enforced in both Qdrant and BM25 retrieval, guardrails, rate limiting, daily
+budget guard, multi-turn Agent threads with post-confirmation resume, SSE
+streaming, and the contract review workflow (clause parsing, playbook rules,
+PII redaction, LLM review + independent validator, executable revisions and
+Word redline export).
 """
 from __future__ import annotations
 
@@ -105,13 +108,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     limiter = RateLimiter()
 
     app = FastAPI(
-        title="企业知识库与合同审核助手 MVP",
+        title="企业知识库与合同审核平台",
         description=(
-            "RAG + LangGraph Agent + 合同审核 MVP v0.7：本地登录/RBAC（含法务复核角色）、文档与合同部门/密级过滤、"
+            "企业知识库、LangGraph Agent 与合同审核平台 v1.0.0：本地登录/RBAC（含法务复核角色）、文档与合同部门/密级过滤、"
             "工具授权与人工确认、多轮会话、SSE 流式回答、合同条款解析与规则审查、可执行修订与 Word 修订稿导出、"
             "独立校验、PII 脱敏、异步审查任务、版本对比与规则统计。"
         ),
-        version="0.7.0",
+        version="1.0.0",
     )
     app.state.settings = settings
     app.state.provider = provider
@@ -252,7 +255,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         status = index_status(settings, provider, vector_store)
         return {
             "status": "ok",
-            "version": "0.7.0",
+            "version": "1.0.0",
             "llm_configured": settings.llm_enabled,
             "llm_model": settings.llm_model if settings.llm_enabled else None,
             "prompt_version": observability.active_prompt_version(settings),

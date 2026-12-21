@@ -1,15 +1,15 @@
-"""MVP configuration loaded from environment variables (and optional .env)."""
+"""Application configuration loaded from environment variables (and optional .env)."""
 from __future__ import annotations
 
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
-MVP_DIR = Path(__file__).resolve().parent.parent
+APP_DIR = Path(__file__).resolve().parent.parent
 
 
 def _load_dotenv(path: Path) -> None:
-    """Tiny .env loader so the MVP needs no extra dependency."""
+    """Tiny .env loader so the platform needs no extra dependency."""
     if not path.exists():
         return
     for raw in path.read_text(encoding="utf-8").splitlines():
@@ -68,7 +68,7 @@ def _env_optional_int(name: str) -> int | None:
 class Settings:
     # storage
     db_path: Path
-    qdrant_path: Path = MVP_DIR / "data" / "qdrant"
+    qdrant_path: Path = APP_DIR / "data" / "qdrant"
     qdrant_url: str = ""
     qdrant_api_key: str = ""
     qdrant_collection: str = "knowledge_chunks"
@@ -100,7 +100,7 @@ class Settings:
     agent_max_steps: int = 6
     agent_max_tool_calls: int = 8
     pending_ttl_seconds: int = 600
-    # contract review (v0.6; v0.7 adds verification / PII redaction / async jobs)
+    # contract review (v0.6; v1.0 adds verification / PII redaction / async jobs)
     contract_max_chars: int = 24000
     contract_verify_llm: bool = True
     contract_pii_redaction: bool = True
@@ -134,57 +134,57 @@ class Settings:
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> "Settings":
-        _load_dotenv(env_file or (MVP_DIR / ".env"))
-        db_value = os.getenv("MVP_DB_PATH") or str(MVP_DIR / "data" / "app.db")
-        qdrant_value = os.getenv("MVP_QDRANT_PATH") or str(MVP_DIR / "data" / "qdrant")
-        llm_base_url = os.getenv("MVP_LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-        llm_api_key = os.getenv("MVP_LLM_API_KEY", "")
-        embedding_api_key = os.getenv("MVP_EMBEDDING_API_KEY", "") or llm_api_key
-        embedding_base_url = (os.getenv("MVP_EMBEDDING_BASE_URL") or llm_base_url).rstrip("/")
-        dimensions_value = _env_optional_int("MVP_EMBEDDING_DIMENSIONS")
+        _load_dotenv(env_file or (APP_DIR / ".env"))
+        db_value = os.getenv("APP_DB_PATH") or str(APP_DIR / "data" / "app.db")
+        qdrant_value = os.getenv("APP_QDRANT_PATH") or str(APP_DIR / "data" / "qdrant")
+        llm_base_url = os.getenv("APP_LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+        llm_api_key = os.getenv("APP_LLM_API_KEY", "")
+        embedding_api_key = os.getenv("APP_EMBEDDING_API_KEY", "") or llm_api_key
+        embedding_base_url = (os.getenv("APP_EMBEDDING_BASE_URL") or llm_base_url).rstrip("/")
+        dimensions_value = _env_optional_int("APP_EMBEDDING_DIMENSIONS")
         return cls(
             db_path=Path(db_value),
             qdrant_path=Path(qdrant_value),
-            qdrant_url=os.getenv("MVP_QDRANT_URL", "").strip().rstrip("/"),
-            qdrant_api_key=os.getenv("MVP_QDRANT_API_KEY", ""),
-            qdrant_collection=os.getenv("MVP_QDRANT_COLLECTION", "knowledge_chunks").strip()
+            qdrant_url=os.getenv("APP_QDRANT_URL", "").strip().rstrip("/"),
+            qdrant_api_key=os.getenv("APP_QDRANT_API_KEY", ""),
+            qdrant_collection=os.getenv("APP_QDRANT_COLLECTION", "knowledge_chunks").strip()
             or "knowledge_chunks",
-            chunk_size=max(100, _env_int("MVP_CHUNK_SIZE", 450)),
-            chunk_overlap=max(0, _env_int("MVP_CHUNK_OVERLAP", 60)),
-            default_top_k=min(10, max(1, _env_int("MVP_TOP_K", 5))),
+            chunk_size=max(100, _env_int("APP_CHUNK_SIZE", 450)),
+            chunk_overlap=max(0, _env_int("APP_CHUNK_OVERLAP", 60)),
+            default_top_k=min(10, max(1, _env_int("APP_TOP_K", 5))),
             max_top_k=10,
-            max_upload_mb=max(1, _env_int("MVP_MAX_UPLOAD_MB", 10)),
+            max_upload_mb=max(1, _env_int("APP_MAX_UPLOAD_MB", 10)),
             llm_base_url=llm_base_url,
             llm_api_key=llm_api_key,
-            llm_model=os.getenv("MVP_LLM_MODEL", "gpt-4o-mini"),
-            llm_timeout=max(5.0, _env_float("MVP_LLM_TIMEOUT", 45.0)),
-            embedding_provider=os.getenv("MVP_EMBEDDING_PROVIDER", "auto").strip().lower() or "auto",
+            llm_model=os.getenv("APP_LLM_MODEL", "gpt-4o-mini"),
+            llm_timeout=max(5.0, _env_float("APP_LLM_TIMEOUT", 45.0)),
+            embedding_provider=os.getenv("APP_EMBEDDING_PROVIDER", "auto").strip().lower() or "auto",
             embedding_base_url=embedding_base_url,
             embedding_api_key=embedding_api_key,
-            embedding_model=os.getenv("MVP_EMBEDDING_MODEL", "text-embedding-3-small").strip()
+            embedding_model=os.getenv("APP_EMBEDDING_MODEL", "text-embedding-3-small").strip()
             or "text-embedding-3-small",
             embedding_dimensions=dimensions_value if dimensions_value and dimensions_value > 0 else None,
-            embedding_timeout=max(5.0, _env_float("MVP_EMBEDDING_TIMEOUT", 30.0)),
-            embedding_batch_size=max(1, _env_int("MVP_EMBEDDING_BATCH_SIZE", 32)),
-            hash_dim=max(64, _env_int("MVP_HASH_DIM", 4096)),
-            vector_score_threshold=_env_optional_float("MVP_VECTOR_SCORE_THRESHOLD"),
-            bm25_score_threshold=max(0.0, _env_float("MVP_BM25_SCORE_THRESHOLD", 0.0)),
-            qdrant_candidate_k=max(5, _env_int("MVP_QDRANT_CANDIDATE_K", 20)),
-            agent_max_steps=max(1, min(12, _env_int("MVP_AGENT_MAX_STEPS", 6))),
-            agent_max_tool_calls=max(1, min(20, _env_int("MVP_AGENT_MAX_TOOL_CALLS", 8))),
-            pending_ttl_seconds=max(30, _env_int("MVP_PENDING_TTL_SECONDS", 600)),
-            contract_max_chars=max(2000, _env_int("MVP_CONTRACT_MAX_CHARS", 24000)),
-            contract_verify_llm=_env_bool("MVP_CONTRACT_VERIFY_LLM", True),
-            contract_pii_redaction=_env_bool("MVP_CONTRACT_PII_REDACTION", True),
-            contract_json_retries=max(0, min(3, _env_int("MVP_CONTRACT_JSON_RETRIES", 1))),
-            llm_price_input_per_1m=max(0.0, _env_float("MVP_LLM_PRICE_INPUT_PER_1M", 0.0)),
-            llm_price_output_per_1m=max(0.0, _env_float("MVP_LLM_PRICE_OUTPUT_PER_1M", 0.0)),
-            cost_currency=os.getenv("MVP_COST_CURRENCY", "CNY").strip() or "CNY",
-            prompt_version_override=os.getenv("MVP_PROMPT_VERSION", "").strip(),
-            auth_required=_env_bool("MVP_AUTH_REQUIRED", True),
-            seed_demo_users=_env_bool("MVP_SEED_DEMO_USERS", True),
-            session_ttl_seconds=max(300, _env_int("MVP_SESSION_TTL_SECONDS", 28800)),
-            rate_limit_per_minute=max(0, _env_int("MVP_RATE_LIMIT_PER_MINUTE", 120)),
-            daily_request_limit=max(0, _env_int("MVP_DAILY_REQUEST_LIMIT", 0)),
-            daily_cost_limit=max(0.0, _env_float("MVP_DAILY_COST_LIMIT", 0.0)),
+            embedding_timeout=max(5.0, _env_float("APP_EMBEDDING_TIMEOUT", 30.0)),
+            embedding_batch_size=max(1, _env_int("APP_EMBEDDING_BATCH_SIZE", 32)),
+            hash_dim=max(64, _env_int("APP_HASH_DIM", 4096)),
+            vector_score_threshold=_env_optional_float("APP_VECTOR_SCORE_THRESHOLD"),
+            bm25_score_threshold=max(0.0, _env_float("APP_BM25_SCORE_THRESHOLD", 0.0)),
+            qdrant_candidate_k=max(5, _env_int("APP_QDRANT_CANDIDATE_K", 20)),
+            agent_max_steps=max(1, min(12, _env_int("APP_AGENT_MAX_STEPS", 6))),
+            agent_max_tool_calls=max(1, min(20, _env_int("APP_AGENT_MAX_TOOL_CALLS", 8))),
+            pending_ttl_seconds=max(30, _env_int("APP_PENDING_TTL_SECONDS", 600)),
+            contract_max_chars=max(2000, _env_int("APP_CONTRACT_MAX_CHARS", 24000)),
+            contract_verify_llm=_env_bool("APP_CONTRACT_VERIFY_LLM", True),
+            contract_pii_redaction=_env_bool("APP_CONTRACT_PII_REDACTION", True),
+            contract_json_retries=max(0, min(3, _env_int("APP_CONTRACT_JSON_RETRIES", 1))),
+            llm_price_input_per_1m=max(0.0, _env_float("APP_LLM_PRICE_INPUT_PER_1M", 0.0)),
+            llm_price_output_per_1m=max(0.0, _env_float("APP_LLM_PRICE_OUTPUT_PER_1M", 0.0)),
+            cost_currency=os.getenv("APP_COST_CURRENCY", "CNY").strip() or "CNY",
+            prompt_version_override=os.getenv("APP_PROMPT_VERSION", "").strip(),
+            auth_required=_env_bool("APP_AUTH_REQUIRED", True),
+            seed_demo_users=_env_bool("APP_SEED_DEMO_USERS", True),
+            session_ttl_seconds=max(300, _env_int("APP_SESSION_TTL_SECONDS", 28800)),
+            rate_limit_per_minute=max(0, _env_int("APP_RATE_LIMIT_PER_MINUTE", 120)),
+            daily_request_limit=max(0, _env_int("APP_DAILY_REQUEST_LIMIT", 0)),
+            daily_cost_limit=max(0.0, _env_float("APP_DAILY_COST_LIMIT", 0.0)),
         )

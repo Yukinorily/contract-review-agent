@@ -1,9 +1,11 @@
-# MVP 迭代路线图
+# 版本迭代路线图
+
+> 当前最新版本：**v1.0.0（正式版）**；下方按版本从早到晚记录迭代历史与剩余待办。
 
 > 原则：每一版都能独立运行、可评测、可演示；优先补 JD 里权重最高但 v0.1 还缺的能力。
 > 参考仓库在项目根目录 `references/`（浅克隆），对应关系写在每一步里。
 
-## v0.1（已完成）离线 RAG MVP
+## v0.1 离线 RAG 原型（已完成）
 
 - [x] 上传 / 去重 / 列表 / 删除（TXT、MD、PDF、DOCX）
 - [x] 解析 → 句子切块（重叠 + page/section 元数据）→ SQLite
@@ -15,11 +17,11 @@
 
 已完成：
 - [x] **Embedding 抽象层**：`local_hash` 降级 + `openai_compatible`（`POST {base_url}/embeddings`，批量、按 `index` 排序、维度/条数校验、错误包装）
-- [x] **Qdrant 向量存储**：本地嵌入式（默认，`mvp/data/qdrant`）或远程 `MVP_QDRANT_URL`；COSINE 距离；按 `doc_id` 删除
+- [x] **Qdrant 向量存储**：本地嵌入式（默认，`data/qdrant`）或远程 `APP_QDRANT_URL`；COSINE 距离；按 `doc_id` 删除
 - [x] **索引生命周期**：SQLite 为数据源，`meta` 记录 embedding signature/dim；启动时检测签名变化 / 点数不一致并自动重建；`scripts/reindex.py` 手动重建
 - [x] **入库一致性**：先 Embedding 再写 SQLite，写 Qdrant 失败时回滚 SQLite；Embedding 失败不产生半成品文档
 - [x] **查询降级**：Embedding 或 Qdrant 调用失败时仅用 BM25，并在 `warning` 中说明
-- [x] **向量阈值**：低于阈值的 Qdrant 候选不进入 RRF（避免无关问题被强行回答），阈值可用 `MVP_VECTOR_SCORE_THRESHOLD` 覆盖
+- [x] **向量阈值**：低于阈值的 Qdrant 候选不进入 RRF（避免无关问题被强行回答），阈值可用 `APP_VECTOR_SCORE_THRESHOLD` 覆盖
 - [x] 评测脚本切换为 BM25 + Qdrant 混合检索链路
 
 仍待完成：
@@ -35,14 +37,14 @@
 
 已完成：
 - [x] 每次请求记录本地 `query_logs`（kind、问题、mode/status、延迟拆分、输入/输出 token、估算费用、引用数、warning、反馈、meta）
-- [x] Prompt 版本化：`app/prompts.py` + `MVP_PROMPT_VERSION`，每次请求日志记录 `prompt_version`
+- [x] Prompt 版本化：`app/prompts.py` + `APP_PROMPT_VERSION`，每次请求日志记录 `prompt_version`
 - [x] 用户反馈：`POST /api/logs/{id}/feedback`；`GET /api/stats` 汇总延迟 avg/p50/p95、tokens、费用、warning、好评率；界面显示运行指标与"有用/没用"
 - [x] 评测门禁：`run_eval.py --gate`（hit@1 / hit@k / MRR），评测扩到 30 题；`.github/workflows/ci.yml` 已在 GitHub Actions 实际运行通过（run 50714238447，含检索与合同两套离线门禁 + Docker 构建烟雾测试）
 仍待：
 - [ ] 接入 Ragas 或 DeepEval：忠实度、答案相关性、上下文召回/精确率
       （v0.5 已加轻量替代 `scripts/run_answer_eval.py`：LLM-as-judge 评分 faithfulness/citation_support/answer_relevance；小样本已跑通，未做 Ragas 对齐）
 - [ ] Langfuse / OpenTelemetry tracing、看板与告警、日志保留/脱敏
-- [x] 每日请求/费用预算守卫（`MVP_DAILY_REQUEST_LIMIT` / `MVP_DAILY_COST_LIMIT`，超限降级离线）；仍 [ ] Embedding token 计入成本、告警、硬预算网关
+- [x] 每日请求/费用预算守卫（`APP_DAILY_REQUEST_LIMIT` / `APP_DAILY_COST_LIMIT`，超限降级离线）；仍 [ ] Embedding token 计入成本、告警、硬预算网关
 - [ ] GitHub 远端实际跑通 Actions；评测扩到 50+，补无答案/越权/多轮与 LLM-as-judge 对照（越权/注入用例已有 pytest；答案评测脚本已新增）
 - 验收：给定一个失败问题，能在 5 分钟内从 trace 判断是召回问题、排序问题还是生成问题（当前可看延迟/token/工具轨迹，但无完整检索 trace 与外部 tracing）
 - 参考：`RAG_Techniques` 的 Evaluation 章节；`ragas` / `deepeval` / `langfuse` 文档
@@ -87,7 +89,7 @@
 - [ ] Docker Compose 一键起（API + Qdrant + PostgreSQL/pgvector + Redis）；部署与备份说明
 - 参考：`full-stack-fastapi-template`、`azure-search-openai-demo`、`ragflow`
 
-## v0.6 场景 PoC 与作品集（合同审核 MVP 已完成骨架，2026-12-21）
+## v0.6 合同审核场景（已完成骨架，2026-12-21）
 
 已完成（合成样例 + 规则库 + LLM 实测，尚未接入真实用户/真实合同）：
 - [x] 选定 **合同审核（采购/服务合同，甲方视角）** 作为首个业务场景模块，与原有 RAG/Agent 并存
@@ -98,7 +100,7 @@
 - [x] 3 份合成合同 + `eval/contract_cases.json` + `scripts/run_contract_eval.py`（规则离线/真实 LLM 两种模式、--gate）
 - [x] 界面「合同审核」模式：上传/选择类型立场/审查、风险清单、定位原文条款、人工复核、导出报告
 
-## v0.7 合同审核深化（2026-12-21 已完成，可离线实现部分）
+## v1.0 正式版：合同审核深化（2026-12-21 已完成）
 
 已完成（真实 `qwen-plus` 实测 + 63 个 pytest，4 份合成合同评测）：
 - [x] **可执行修订**：每条发现带 `action`（replace/insert/delete/comment）、`replacement_text`、`negotiation_tier`（must/tradeable/optional）；规则库提供 `model_clause`，启发式提供改写文本
@@ -111,7 +113,7 @@
 - [x] **版本对比与隐藏修订检测**：`previous_contract_id` + `GET /diff` 条款级新增/删除/修改；DOCX 自动检测 `w:ins/w:del/批注` 计数并提示
 - [x] **法务复核角色**：新增 `legal_reviewer`（`legal/legal123`）：看全部部门/密级、复核合同；复核仅 legal_reviewer/approver/admin；成员 403 并审计；`/api/contracts/analytics` 规则/来源级统计
 - [x] **评测扩展**：4 份合成合同（新增交叉一致性冲突样例）；规则离线 8/11、额外 0、引用 10/10；真实 LLM 11/11、引用 23/23、校验丢弃 3，但仍有 4 个规则级额外发现（如实记录）
-- [x] **工程化**：CI 增加 `scripts/scan_secrets.py` 防密钥扫描；新版界面（法务账号/实体抽取/改写文本/动作与谈判优先级/异步进度/对比/修订稿下载）；README v0.7 + 6 张新截图
+- [x] **工程化**：CI 增加 `scripts/scan_secrets.py` 防密钥扫描；新版界面（法务账号/实体抽取/改写文本/动作与谈判优先级/异步进度/对比/修订稿下载）；README v1.0 + 6 张新截图
 
 仍待（从 PoC 走向实际使用）：
 - [ ] 接入真实脱敏合同与法务共建规则库（更多合同类型：劳动/租赁/SaaS/股权/建设工程；规则版本审签与回滚）
