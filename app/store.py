@@ -246,6 +246,57 @@ CREATE TABLE IF NOT EXISTS contract_review_jobs (
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_contract_review_jobs_contract ON contract_review_jobs(contract_id);
+CREATE TABLE IF NOT EXISTS workflow_runs (
+    id TEXT PRIMARY KEY,
+    workflow_id TEXT NOT NULL,
+    workflow_version TEXT NOT NULL DEFAULT '',
+    definition_hash TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'queued',
+    input_json TEXT NOT NULL DEFAULT '{}',
+    context_json TEXT NOT NULL DEFAULT '{}',
+    current_node TEXT,
+    waiting_node TEXT,
+    error TEXT,
+    created_by TEXT NOT NULL DEFAULT 'system',
+    idempotency_key TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_created ON workflow_runs(created_at);
+CREATE INDEX IF NOT EXISTS idx_workflow_runs_workflow ON workflow_runs(workflow_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_idem ON workflow_runs(idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+CREATE TABLE IF NOT EXISTS workflow_steps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    node_type TEXT NOT NULL DEFAULT 'task',
+    title TEXT NOT NULL DEFAULT '',
+    seq INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    input_json TEXT NOT NULL DEFAULT '{}',
+    output_json TEXT,
+    error TEXT,
+    idempotency_key TEXT,
+    approval_json TEXT,
+    started_at TEXT,
+    finished_at TEXT,
+    duration_ms REAL NOT NULL DEFAULT 0,
+    UNIQUE(run_id, node_id)
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_steps_run ON workflow_steps(run_id);
+CREATE TABLE IF NOT EXISTS workflow_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    type TEXT NOT NULL,
+    node_id TEXT,
+    payload_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_events_run ON workflow_events(run_id);
 """
 
 
@@ -1643,3 +1694,217 @@ def get_latest_incident_run_for_thread(db_path: Path, thread_id: str) -> dict | 
             (str(thread_id),),
         ).fetchone()
     return _decode_incident_run(row) if row else None
+
+
+# ---------------------------------------------------------------------------
+# v1.2 workflow automation: runs, per-node steps, append-only events
+# ---------------------------------------------------------------------------
+
+_WORKFLOW_RUN_COLUMNS = ("status", "context_json", "current_node", "waiting_node", "error", "finished_at", "title")
+_WORKFLOW_STEP_COLUMNS = (
+    "status", "attempts", "output_json", "error", "idempotency_key", "approval_json",
+    "started_at", "finished_at", "duration_ms",
+)
+
+
+def _decode_workflow_run(row: sqlite3.Row) -> dict:
+    item = dict(row)
+    try:
+        item["inputs"] = json.loads(item.pop("input_json") or "{}")
+    except (TypeError, ValueError):
+        item["inputs"] = {}
+    try:
+        item["context"] = json.loads(item.pop("context_json") or "{}")
+    except (TypeError, ValueError):
+        item["context"] = {}
+    return item
+
+
+def create_workflow_run(db_path: Path, run: dict) -> dict:
+    now = _iso(_now())
+    with connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO workflow_runs (id, workflow_id, workflow_version, definition_hash, title, status, "
+            "input_json, context_json, created_by, idempotency_key, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?)",
+            (
+                run["id"],
+                run["workflow_id"],
+                run.get("workflow_version") or "",
+                run.get("definition_hash") or "",
+                (run.get("title") or "")[:160],
+                run.get("status") or "queued",
+                json.dumps(run.get("inputs") or {}, ensure_ascii=False),
+                (run.get("created_by") or "system")[:60],
+                run.get("idempotency_key"),
+                now,
+                now,
+            ),
+        )
+    return get_workflow_run(db_path, run["id"]) or {}
+
+
+def update_workflow_run(db_path: Path, run_id: str, **fields) -> None:
+    assignments: list[str] = ["updated_at = ?"]
+    params: list = [_iso(_now())]
+    for key in _WORKFLOW_RUN_COLUMNS:
+        if key not in fields or fields[key] is None:
+            continue
+        value = fields[key]
+        if key == "context_json" and not isinstance(value, str):
+            value = json.dumps(value, ensure_ascii=False, default=str)
+        assignments.append(f"{key} = ?")
+        params.append(value)
+    params.append(run_id)
+    with connect(db_path) as connection:
+        connection.execute(f"UPDATE workflow_runs SET {', '.join(assignments)} WHERE id = ?", params)
+
+
+def get_workflow_run(db_path: Path, run_id: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM workflow_runs WHERE id = ?", (str(run_id or ""),)
+        ).fetchone()
+    return _decode_workflow_run(row) if row else None
+
+
+def get_workflow_run_by_idempotency(db_path: Path, key: str) -> dict | None:
+    if not key:
+        return None
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM workflow_runs WHERE idempotency_key = ?", (str(key),)
+        ).fetchone()
+    return _decode_workflow_run(row) if row else None
+
+
+def list_workflow_runs(
+    db_path: Path,
+    *,
+    limit: int = 20,
+    workflow_id: str | None = None,
+    created_by: str | None = None,
+    status: str | None = None,
+) -> list[dict]:
+    clauses: list[str] = []
+    params: list = []
+    if workflow_id:
+        clauses.append("workflow_id = ?")
+        params.append(workflow_id)
+    if created_by:
+        clauses.append("created_by = ?")
+        params.append(created_by)
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    params.append(max(1, min(int(limit or 20), 200)))
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            f"SELECT * FROM workflow_runs {where}ORDER BY created_at DESC, id DESC LIMIT ?", params
+        ).fetchall()
+    return [_decode_workflow_run(row) for row in rows]
+
+
+def create_workflow_step(
+    db_path: Path,
+    run_id: str,
+    node_id: str,
+    node_type: str,
+    title: str,
+    seq: int,
+    input_payload: dict | None = None,
+) -> None:
+    with connect(db_path) as connection:
+        connection.execute(
+            "INSERT OR IGNORE INTO workflow_steps (run_id, node_id, node_type, title, seq, status, input_json) "
+            "VALUES (?, ?, ?, ?, ?, 'pending', ?)",
+            (run_id, node_id, node_type, title or node_id, int(seq), json.dumps(input_payload or {}, ensure_ascii=False)),
+        )
+
+
+def _decode_workflow_step(row: sqlite3.Row) -> dict:
+    item = dict(row)
+    for column, target, fallback in (
+        ("input_json", "input", {}),
+        ("output_json", "output", None),
+        ("approval_json", "approval", None),
+    ):
+        raw = item.pop(column, None)
+        try:
+            item[target] = json.loads(raw) if raw else fallback
+        except (TypeError, ValueError):
+            item[target] = fallback
+    return item
+
+
+def update_workflow_step(db_path: Path, run_id: str, node_id: str, **fields) -> None:
+    assignments: list[str] = []
+    params: list = []
+    for key in _WORKFLOW_STEP_COLUMNS:
+        if key not in fields:
+            continue
+        value = fields[key]
+        if key in {"output_json", "approval_json"}:
+            if value is None:
+                continue
+            if not isinstance(value, str):
+                value = json.dumps(value, ensure_ascii=False, default=str)
+        assignments.append(f"{key} = ?")
+        params.append(value)
+    if not assignments:
+        return
+    params.extend([run_id, node_id])
+    with connect(db_path) as connection:
+        connection.execute(
+            f"UPDATE workflow_steps SET {', '.join(assignments)} WHERE run_id = ? AND node_id = ?", params
+        )
+
+
+def get_workflow_step(db_path: Path, run_id: str, node_id: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM workflow_steps WHERE run_id = ? AND node_id = ?", (run_id, node_id)
+        ).fetchone()
+    return _decode_workflow_step(row) if row else None
+
+
+def list_workflow_steps(db_path: Path, run_id: str) -> list[dict]:
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT * FROM workflow_steps WHERE run_id = ? ORDER BY seq ASC, id ASC", (run_id,)
+        ).fetchall()
+    return [_decode_workflow_step(row) for row in rows]
+
+
+def add_workflow_event(
+    db_path: Path, run_id: str, event_type: str, node_id: str | None = None, payload: dict | None = None
+) -> None:
+    with connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO workflow_events (run_id, ts, type, node_id, payload_json) VALUES (?, ?, ?, ?, ?)",
+            (
+                run_id,
+                _iso(_now()),
+                event_type,
+                node_id,
+                json.dumps(payload or {}, ensure_ascii=False, default=str),
+            ),
+        )
+
+
+def list_workflow_events(db_path: Path, run_id: str, limit: int = 200) -> list[dict]:
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT * FROM workflow_events WHERE run_id = ? ORDER BY id ASC LIMIT ?",
+            (run_id, max(1, min(int(limit or 200), 1000))),
+        ).fetchall()
+    events = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["payload"] = json.loads(item.pop("payload_json") or "{}")
+        except (TypeError, ValueError):
+            item["payload"] = {}
+        events.append(item)
+    return events

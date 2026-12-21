@@ -1,0 +1,82 @@
+id: contract_review
+name: 合同审查流程
+version: r1
+description: 合同审查端到端流程：解析条款 → 规则与 LLM 审查（含重试与幂等键）→ 高风险分支判断 → 法务审批门 → 修订稿/快速通道 → 收尾结论。
+inputs:
+  - name: contract_id
+    label: 合同
+    required: true
+    type: string
+  - name: force
+    label: 强制重新审查（忽略缓存）
+    type: boolean
+    default: false
+
+nodes:
+  - id: parse_contract
+    type: task
+    title: 解析合同条款
+    description: 读取合同条款与对应审查规则库，产出基础上下文
+    handler: contract.parse
+
+  - id: review_contract
+    type: task
+    title: 规则 + LLM 审查
+    description: 规则缺失检查、启发式、一致性检查、LLM 初审与独立校验（失败自动重试 1 次，重试复用同一幂等键）
+    handler: contract.review
+    depends_on: [parse_contract]
+    retries: 1
+    retry_delay_ms: 300
+
+  - id: risk_gate
+    type: condition
+    title: 是否存在高风险条款
+    description: 高风险数大于 0 时走修订稿分支，否则走快速通道
+    depends_on: [review_contract]
+    config:
+      field: review_contract.high_risk
+      operator: gt
+      value: 0
+
+  - id: legal_approval
+    type: gate
+    title: 法务复核确认
+    description: 人工审批门：运行在此挂起并落库，审批通过后恢复执行，驳回则终止流程
+    depends_on: [risk_gate]
+    config:
+      roles: [legal_reviewer, approver, admin]
+      prompt: |
+        合同审查已完成，共发现 {review_contract.findings_count} 项问题
+        （高 {review_contract.risk_counts.high} / 中 {review_contract.risk_counts.medium} / 低 {review_contract.risk_counts.low}），
+        审查模式：{review_contract.mode}，审查结论：{review_contract.summary}
+        请法务复核人确认审查结论：通过后继续生成后续交付物，驳回则终止本流程。
+
+  - id: redline
+    type: task
+    title: 生成 Word 修订稿
+    description: 仅当存在高风险条款时执行
+    handler: contract.redline
+    depends_on: [legal_approval]
+    run_if:
+      field: risk_gate.result
+      operator: equals
+      value: true
+
+  - id: fast_track
+    type: task
+    title: 快速审批通道
+    description: 未发现高风险条款时执行
+    handler: contract.fast_track
+    depends_on: [legal_approval]
+    run_if:
+      field: risk_gate.result
+      operator: equals
+      value: false
+
+  - id: finalize
+    type: task
+    title: 汇总流程结论
+    description: 聚合节点：容忍一条分支被跳过
+    handler: contract.finalize
+    depends_on: [redline, fast_track]
+    tolerate_skip: true

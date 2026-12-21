@@ -415,7 +415,7 @@ def test_incident_api_permissions_postmortem_and_telemetry(tmp_path):
     assert any(item["action"] == "incident_view" and item["outcome"] == "forbidden" for item in audit)
 
     health = client.get("/api/health").json()
-    assert health["version"] == "1.1.0"
+    assert health["version"] == "1.2.0"
     copilot = health["incident_copilot"]
     assert copilot["enabled"] is True
     assert "get_service_health" in copilot["tools"]

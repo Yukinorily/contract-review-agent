@@ -1,7 +1,8 @@
-# 企业知识库、Agent、合同审核与故障助手平台（v1.1.0）
+# 企业知识库、Agent、合同审核、故障助手与流程自动化平台（v1.2.0）
 
 一个可离线运行、也能接真实模型的企业 AI 应用：
 
+- **流程自动化（Workflow Automation，v1.2 新增）**：通用 YAML/JSON DAG 工作流引擎 —— 拓扑排序/环检测、条件分支与跳过传播、重试 + 确定性幂等键、**人工审批门挂起/恢复（等待落库）**、步骤输入输出快照与追加式事件日志；内置「合同审查流程」（解析 → 规则/LLM 审查 → 风险分支 → 法务审批门 → 修订稿/快速通道 → 收尾），前端提供「流程中心」运行列表、步骤时间线与审批卡片
 - **故障助手（SRE Copilot，v1.1 新增）**：证据驱动的故障排查工作流 —— 健康指标 / 日志 / 最近变更 / Runbook 工具收集 → 结构化诊断（根因假设 + 置信度 + 证据编号）→ 证据校验（无证据假设丢弃、指标正常不硬编根因）→ 创建故障工单需审批人确认 → 复盘草稿导出
 - **知识库 / RAG**：上传 TXT / Markdown / PDF / DOCX → 解析切块 → Embedding → Qdrant + SQLite → BM25 + 向量混合检索（RRF）→ 带引用回答
 - **LangGraph Agent**：知识检索 / 查工单 / 创建工单，写操作必须由审批人确认，并可在确认后继续会话
@@ -10,70 +11,87 @@
 
 **在线仓库**：<https://github.com/Yukinorily/contract-review-agent> · **技术栈**：Python 3.12 · FastAPI · LangGraph · Qdrant · SQLite · DashScope `qwen-plus` / `text-embedding-v4` · python-docx / OOXML · 原生 HTML/CSS/JS · pytest · GitHub Actions · Docker
 
-## 最新版本 v1.1.0
+## 最新版本 v1.2.0
 
-- **新增「故障助手 · SRE Copilot」模式**（LangGraph 工作流 + 工具调用）：
-  - 7 个只读/写工具：`list_services`、`get_service_health`、`query_logs`、`get_recent_changes`、`search_knowledge`、`get_ticket`、`create_ticket`
-  - **确定性预取节点**：先自动收集「健康指标 + ERROR 日志 + 最近变更」，再由 LLM 决定是否补充查询（日志关键字、依赖服务、Runbook），降低工具漏调与延迟
-  - **结构化诊断**：`summary / severity(P1-P3) / affected_service / hypotheses[] / recommended_actions[] / missing_info[]`；每个假设必须引用 `evidence_id`（E1、E2…），不存在证据编号被丢弃并计数
-  - **过度诊断防护**：若指标正常且无 ERROR/WARN 日志、无变更记录，推测性根因假设直接置空并标注「未发现明显故障」；对照场景（report-service）验证通过
-  - **人工确认建单**：用户明确要求创建工单时，Agent 调用 `create_ticket`（模型漏调时由诊断结果确定性补建待确认单）；审批人/管理员在 `/api/agent/confirm` 确认后才写入，幂等、可追后续总结
-  - **复盘草稿导出**：`GET /api/incidents/{run_id}/postmortem` 生成 Markdown（摘要、根因假设与证据、证据清单、处置建议、待补充信息、工具轨迹）
-  - **场景隔离的模拟遥测**：8 个场景（gateway-api / order-service / payment-service / mysql-primary / cache-redis / notification-service / report-service 正常对照 / none），同一时刻只呈现一个场景，非目标服务保持基线
-  - 故障助手问题非故障类问题（如年假制度）自动改走 `search_knowledge` 引用回答，不硬套故障诊断格式
-  - 无 LLM / 预算超限自动降级为**离线规则初筛**（列出该服务指标异常、日志、变更与 Runbook 证据，不生成根因假设）
-- **工程化**：**74** 个 pytest 测试；CI 新增故障助手离线 fixture + 场景隔离门禁；GitHub Actions 实跑通过（测试 + 三套离线门禁 + Docker 构建 + 容器烟雾测试）
-- **真实模型评测**（8 个案例：6 个故障场景 + 1 个正常对照 + 1 个非故障知识问题）：**8/8 通过**，工具使用覆盖率 **100%**，根因关键词命中 **8/8**，无证据丢弃 0，平均耗时 26.7 秒，tokens 43,226 → 9,235
-- **真实模型链路已实测**（`text-embedding-v4` 1024 维 + `qwen-plus`）；无 Key 时自动降级为 `local_hash` 与离线片段/规则模式
+- **新增「流程自动化」：通用 YAML/JSON DAG 工作流引擎**（`app/workflow_engine.py`，与业务无关）：
+  - **声明式定义**：`workflows/*.yaml`（或 `.json`）描述 `nodes / depends_on / run_if / retries / config`；加载时做结构校验、Kahn 拓扑排序与环检测，按内容哈希生成 `definition_hash` 作为版本指纹
+  - **持久化运行状态**：`workflow_runs` / `workflow_steps` / `workflow_events` 三张表；每次状态迁移写库，步骤保存输入输出快照、尝试次数、耗时与幂等键——不存在「内存里跑一半」
+  - **条件分支与跳过传播**：`condition` 节点输出 `{result, actual}`；`run_if` 守卫控制分支；未选中分支标记 `skipped` 并向下游传播；聚合节点用 `tolerate_skip: true` 显式容忍缺失（未声明容忍的节点遇到被跳过的上游同样跳过）
+  - **重试 + 幂等键**：`retries`（0–5）/ `retry_delay_ms`；每次尝试拿到同一个确定性 `idempotency_key = sha1(run_id + node_id + 上游输出)`，副作用方按键去重（避免重复建单/重复写入）
+  - **人工审批门（HITL）**：`gate` 节点把运行挂起为 `waiting_approval` 并把「等待」本身落库；审批通过后从该节点继续，驳回则终止并跳过下游；换一个进程/引擎实例也能恢复
+  - **失败即终止**：任务失败（重试耗尽）后运行标为 `failed` 并保留原始错误，下游自动 `skipped`
+  - **可观测**：步骤时间线 + 追加式事件日志（`run_created / step_started / step_retry / gate_opened / gate_approved / run_resumed / run_completed …`）
+- **首个业务工作流：合同审查流程**（`workflows/contract_review.yaml`，7 节点）：
+  `parse_contract`（解析条款与规则库）→ `review_contract`（规则 + LLM 审查，`retries: 1`）→ `risk_gate`（高风险数 > 0 ?）→ `legal_approval`（法务复核审批门，角色 `legal_reviewer / approver / admin`）→ 通过后按分支走 `redline`（生成 Word 修订稿）或 `fast_track`（无高风险走快速通道）→ `finalize`（聚合结论，容忍一条分支被跳过）
+- **API 与权限**：`GET /api/workflows`、`GET /api/workflows/{id}`、`POST /api/workflows/{id}/runs`（支持 `idempotency_key`）、`GET /api/workflow-runs`、`GET /api/workflow-runs/{run_id}`、`POST /api/workflow-runs/{run_id}/decision`、`POST /api/workflow-runs/{run_id}/cancel`；运行记录按发起人隔离（`legal_reviewer / approver / admin` 可见全部）；审批角色取自 gate 配置；启动/审批/取消全部写 `audit_log`
+- **前端「流程中心」**：选择合同一键启动 → 左侧运行列表自动刷新 → 右侧步骤时间线（状态、尝试次数、耗时、幂等键、输出快照）→ 审批门卡片直接通过/驳回并填意见 → 事件日志可展开
+- **工程化**：新增 `tests/test_workflows.py` **10 个测试**（环检测/缺失依赖、条件运算符、分支与聚合、重试幂等、失败传播、跨实例恢复审批门、驳回/取消、合同审查高/低风险两条路径、幂等键与参数校验、RBAC 越权与 401/403/409）；pytest 合计 **84 passed**；`contract_review.yaml` 在测试中随引擎加载校验
+
+### 上一版本 v1.1.0（故障助手 · SRE Copilot）
+
+- LangGraph 证据驱动诊断：确定性预取 → 工具循环（最多 6 步 / 8 次工具调用）→ 结构化诊断（假设必须引用 `evidence_id`）→ 证据校验（无证据/推测性假设丢弃）→ 建单需审批人确认 → 复盘 Markdown 导出
+- 7 个工具、8 个模拟场景隔离遥测（`app/incident_data.py`）、离线规则初筛降级；真实模型评测 8/8、平均 26.7 秒、tokens 43,226→9,235；详见下方「故障助手」章节与截图
 
 > **定位说明**：本项目是可运行、可评测、可部署的工程化版本，但尚未经过真实业务试点与生产级验证，也不提供法律意见；故障助手当前使用**模拟遥测数据**，诊断仅作辅助参考。已实测与未实测的边界都写在「当前限制」里。
 > 仓库不包含任何 Key；`.env` 已 gitignore，没有 Key 时会自动回退到 `local_hash` 演示向量与离线片段回答。
 
 ## 界面截图（功能页）
 
-### 1. 故障助手：证据驱动的诊断（v1.1 最新）
+### 1. 流程中心：审批门挂起，等待法务确认（v1.2 最新）
+
+登录后切到「流程中心」：选择合同并启动「合同审查流程」，引擎按 `workflows/contract_review.yaml` 执行——顶部显示运行编号与定义哈希，左侧是运行列表（含步骤进度），右侧步骤时间线展示每个节点的状态、尝试次数、耗时、幂等键与输出快照；到达 `legal_approval` 审批门时运行变为「等待审批」，卡片内给出渲染后的审查摘要与可审批角色，法务复核人/审批人/管理员可填写意见后「通过并继续」或「驳回并终止」。
+
+![流程中心 · 审批门](docs/screenshots/09-workflow-gate.png)
+
+### 2. 流程中心：审批通过后的步骤时间线与分支跳过（v1.2 最新）
+
+审批通过后运行从审批门恢复：`redline` 分支执行成功，未选中的 `fast_track` 分支按 `run_if` 条件标记为「已跳过」，聚合节点 `finalize` 因声明了 `tolerate_skip` 仍执行并输出最终结论；步骤卡片可展开输出快照，底部事件日志记录 `gate_approved → run_resumed → run_completed` 全过程。
+
+![流程中心 · 审批通过后完成](docs/screenshots/10-workflow-completed.png)
+
+### 3. 故障助手：证据驱动的诊断（v1.1）
 
 登录后切到「故障助手」，输入服务与现象：系统自动收集证据并输出结构化诊断——顶部的「初步诊断」卡片展示服务、建议优先级、摘要与根因假设（含置信度与证据编号 E1/E2/E3），下方是待补充信息；页面底部显示该次运行的工具调用轨迹与耗时。
 
 ![故障助手 · 诊断](docs/screenshots/07-incident-copilot.png)
 
-### 2. 故障助手：处置建议与证据清单
+### 4. 故障助手：处置建议与证据清单
 
 向下滚动查看建议处置（标注风险等级与是否需要人工审批）、可展开的**证据清单**（指标 / 日志 / 变更的原始数据）、工具轨迹；用户要求建单时还会出现待确认卡片。
 
 ![故障助手 · 处置建议与证据](docs/screenshots/08-incident-evidence.png)
 
-### 3. 登录与 RBAC
+### 5. 登录与 RBAC
 
 本地账号登录（PBKDF2 密码哈希 + Bearer 会话）；演示账号点击可填入。角色：`member` / `legal_reviewer` / `approver` / `admin`，合同复核仅法务复核人、审批人或管理员可操作。
 
 ![登录页](docs/screenshots/01-login.png)
 
-### 4. Agent 助手：工具调用
+### 6. Agent 助手：工具调用
 
 LangGraph Agent 调用 `get_ticket` 查询工单，界面显示工具轨迹、调用步数、耗时与 token。
 
 ![Agent 助手 · 工单查询](docs/screenshots/02-agent-assistant.png)
 
-### 5. Agent 写操作：人工确认
+### 7. Agent 写操作：人工确认
 
 `create_ticket` 是写操作，Agent 不会直接执行：先暂停并生成待确认卡片，只有审批人/管理员确认后才写入，并在确认后继续生成后续回答。
 
 ![Agent 助手 · 人工确认](docs/screenshots/03-agent-confirm.png)
 
-### 6. 知识库问答：混合检索 + 引用溯源
+### 8. 知识库问答：混合检索 + 引用溯源
 
 BM25 + Qdrant 向量 RRF 融合检索，回答带 `[n]` 引用；展开可查看原文片段、章节与 BM25/向量/RRF 分数；支持 SSE 流式回答。
 
 ![知识库问答](docs/screenshots/04-knowledge-qa.png)
 
-### 7. 合同审核：审查概览（法务视角）
+### 9. 合同审核：审查概览（法务视角）
 
 以法务复核人 `legal` 登录：审查在后台异步执行并显示进度；概览展示规则+LLM 模式、token、独立校验丢弃数、风险分布、摘要、关键信息抽取与待复核发现。
 
 ![合同审核 · 审查概览](docs/screenshots/05-contract-review.png)
 
-### 8. 合同审核：可执行修订与逐条复核
+### 10. 合同审核：可执行修订与逐条复核
 
 每条发现带动作（替换/新增/删除/仅提示）、谈判优先级与**建议改写文本**；法务可接受/驳回/重置并填写备注；可导出 Markdown 报告与 **DOCX 原生修订稿**。
 
@@ -82,6 +100,22 @@ BM25 + Qdrant 向量 RRF 融合检索，回答带 `[n]` 引用；展开可查看
 > 截图来自本地演示库与合成样例（`sample_docs/`、`sample_contracts/`）；故障助手遥测为模拟数据，审查与诊断结果由真实 `qwen-plus` 生成；登录页演示账号仅用于本地演示。
 
 ## 功能总览
+
+### 流程自动化（Workflow Automation）
+
+- **引擎**（`app/workflow_engine.py`）：与业务无关的 DAG 引擎，不依赖第三方工作流框架
+  - 定义：`workflows/*.yaml|*.json`；加载时校验 id/节点类型/handler/运算符/retries 范围，Kahn 拓扑排序检测环与缺失依赖，内容哈希 `definition_hash`（12 位）
+  - 节点类型：`task`（调用注册的 handler，接收 `NodeContext`：run / inputs / outputs / idempotency_key / attempt）、`condition`（`field / operator / value`：equals、not_equals、gt/gte/lt/lte、in/not_in、contains、exists、truthy/not_truthy）、`gate`（人工审批门）
+  - 分支语义：`run_if` 守卫不满足 → `skipped`；上游 `skipped` 默认向下游传播；`tolerate_skip: true` 的聚合节点在至少一个上游成功时仍执行；上游 `failed / rejected / cancelled` 时一律跳过
+  - 重试与幂等：`retries` + `retry_delay_ms`；每次尝试复用同一 `idempotency_key`（`sha1(run_id | node_id | 上游输出)` 前 16 位）；重试事件与最终失败原因都落库
+  - 审批门：挂起时 `run.status=waiting_approval`、步骤 `waiting`，`approval_json` 保存渲染后的提示词、允许角色与打开时间；`decide` 通过 → 步骤 `succeeded` 并记录审批人/意见/时间，随后继续执行；驳回 → 步骤 `rejected`，运行 `rejected`，后续 `skipped`
+  - 取消：`cancel` 将 `pending / waiting / running` 步骤和运行置为 `cancelled`；重复审批或对已结束运行审批返回 409
+  - 持久化：`workflow_runs`（输入、上下文快照、等待节点、定义哈希、幂等键）、`workflow_steps`（状态、尝试次数、输入/输出、错误、幂等键、审批记录、耗时）、`workflow_events`（追加式事件）
+- **业务接入**（`app/workflow_service.py` + `workflows/contract_review.yaml`）：
+  - 处理器：`contract.parse / contract.review / contract.redline / contract.fast_track / contract.finalize`，复用既有 `contracts.py`（缓存、PII 脱敏、校验员、修订稿导出）；无 Key 时合同审查自然进入 `rules_only`
+  - 合同审查 7 节点：解析 → 规则/LLM 审查（重试 1 次）→ 风险门槛（高风险数 > 0）→ 法务审批门 → `redline` 或 `fast_track` 二选一 → `finalize` 聚合
+  - 启动前做合同可见性校验（复用 `_visible_contract_or_404`）；工作流运行在后台线程执行，前端 1.5 秒轮询刷新；审批角色取自 gate 的 `roles`（默认 `legal_reviewer / approver / admin`）；运行仅发起人与 `legal_reviewer / approver / admin` 可见
+- **接口**：`GET /api/workflows`、`GET /api/workflows/{workflow_id}`、`POST /api/workflows/{workflow_id}/runs`、`GET /api/workflow-runs`、`GET /api/workflow-runs/{run_id}`、`POST /api/workflow-runs/{run_id}/decision`、`POST /api/workflow-runs/{run_id}/cancel`；`/api/health` 的 `workflow_automation` 段返回引擎特性、已加载定义与端点
 
 ### 故障助手（SRE Copilot）
 
@@ -154,16 +188,16 @@ BM25 + Qdrant 向量 RRF 融合检索，回答带 `[n]` 引用；展开可查看
 
 ### 工程化与可观测
 
-- **Git / CI/CD**：`ci.yml`（SHA-256 自建 checkout → 密钥扫描 → pytest 74 → 离线检索门禁 → 合同规则离线门禁 → 故障助手 fixture/场景隔离门禁 → Docker 构建 + 容器烟雾测试）、`release-image.yml`（tag/手动推 GHCR）、`live-eval.yml`（手动真实模型评测）、Dependabot
+- **Git / CI/CD**：`ci.yml`（SHA-256 自建 checkout → 密钥扫描 → pytest 84 → 离线检索门禁 → 合同规则离线门禁 → 故障助手 fixture/场景隔离门禁 → Docker 构建 + 容器烟雾测试）、`release-image.yml`（tag/手动推 GHCR）、`live-eval.yml`（手动真实模型评测）、Dependabot
 - **请求日志与指标**：`query_logs` 记录 kind（含 `incident`）/ actor / prompt 版本 / mode / status / 模型 / 延迟 / token / 估算费用 / 引用数 / warning / 反馈 / meta；`GET /api/logs`、`GET /api/stats`
 - **Prompt 版本**：`app/prompts.py`：`PROMPT_VERSION=2026-12-21.r1`、`CONTRACT_REVIEW_PROMPT_VERSION=2026-12-21.r2`、`CONTRACT_VALIDATOR_PROMPT_VERSION=2026-12-21.r1`、`INCIDENT_PROMPT_VERSION=2026-12-21.r2`、`INCIDENT_DIAGNOSIS_PROMPT_VERSION=2026-12-21.r2`；可用 `APP_PROMPT_VERSION` 覆盖主版本
 - **评测**：`scripts/run_eval.py` 检索；`scripts/run_contract_eval.py` 合同；`scripts/run_incident_eval.py` 故障助手（`--offline` 固定场景检查 / 默认真实模型评测 / `--gate`）；`scripts/run_answer_eval.py` 可选 LLM-as-judge；`scripts/scan_secrets.py` 密钥扫描
-- **通用**：FastAPI + Swagger `/docs`；**74 个 pytest**；原生 HTML/CSS/JS 单页界面（无外部 CDN）；`start_server.bat`（Windows 双击常驻 8001）
+- **通用**：FastAPI + Swagger `/docs`；**84 个 pytest**；原生 HTML/CSS/JS 单页界面（无外部 CDN）；`start_server.bat`（Windows 双击常驻 8001）
 
 ## 架构
 
 ```text
-浏览器（app/static/index.html：登录 → Agent / 知识库问答 / 合同审核 / 故障助手 四模式）
+浏览器（app/static/index.html：登录 → Agent / 知识库问答 / 合同审核 / 故障助手 / 流程中心 五模式）
    │ Authorization: Bearer <session token>
    ▼
 FastAPI（app/main.py：current_user / contract_ops_user / ops_user / approver_user + RateLimiter）
@@ -176,15 +210,21 @@ FastAPI（app/main.py：current_user / contract_ops_user / ops_user / approver_u
    ├─ incident_data.py  → 场景隔离的模拟遥测：7 服务、8 场景、指标/日志/变更 fixture
    ├─ contracts.py      → 条款解析 / 确定性检查 / 实体抽取 / 脱敏 LLM 初审 + 校验员 / 可执行修订
    │                      / 缓存 / 异步任务 / diff / 报告 / 修订稿 / 统计
+   ├─ workflow_engine.py  → 通用 DAG 引擎：YAML/JSON 定义、拓扑排序/环检测、条件分支与跳过传播、
+   │                       重试+幂等键、审批门挂起/恢复、运行/步骤/事件持久化
+   ├─ workflow_service.py → 合同审查处理器（contract.parse/review/redline/fast_track/finalize）
+   │                       + 运行管理（start / decide / cancel / list）与权限
    ├─ redaction.py / redline_docx.py
    ├─ observability.py  → query_logs / usage_since / query_stats
    └─ store.py          → users / sessions / documents(chunks) / meta / tickets / pending_actions /
                           agent_threads(+evidence_json) / audit_log / query_logs /
-                          contracts* / contract_review_jobs / incident_runs
+                          contracts* / contract_review_jobs / incident_runs /
+                          workflow_runs / workflow_steps / workflow_events
 ```
 
 写操作路径：`create_ticket` 只生成 `pending_actions` → approver/admin 调 `/api/agent/confirm` → 同一 SQLite 事务内建单、更新状态、写审计 → 回写线程并继续总结。
 故障助手路径：识别服务 → 场景（消息中服务名自动定位；或请求参数 `scenario`）→ 预取指标/ERROR 日志/变更 → LLM 工具补充（可选查 Runbook、依赖、INFO 日志）→ 结构化诊断 JSON → 证据校验 → 若用户要求建单生成待确认工单（审批人确认后写入）→ 保存 `incident_runs` 与 `query_logs` → 复盘 Markdown 导出。
+流程自动化路径：`workflows/contract_review.yaml` 定义 DAG → 启动运行（`workflow_runs` + 各节点 `workflow_steps` 落库）→ 后台线程推进 → 到 `legal_approval` 审批门挂起等待 → 审批通过后从该节点恢复（`redline` 或 `fast_track` 分支，未选中分支 `skipped`）→ `finalize` → `completed`；步骤快照与事件日志全程可查。
 合同审查路径：上传 → 条款解析/实体抽取 → 异步任务（确定性检查 → 规则预筛 + 脱敏 LLM 初审 → 独立校验 → 逐字引用回填）→ 保存批次与发现 → 法务/审批人复核 → 导出报告与 Word 修订稿。
 
 ## 快速开始
@@ -271,6 +311,15 @@ curl -s "$BASE/api/incidents" -H "$AUTH"
 curl -s "$BASE/api/incidents/$RUN_ID/postmortem" -H "$AUTH" -o postmortem.md
 curl -s "$BASE/api/incident/telemetry/services" -H "$AUTH"
 curl -s "$BASE/api/incident/telemetry/services/order-service?window_minutes=15&scenario=order-service" -H "$AUTH"
+
+# 流程自动化：启动合同审查流程 → 查看步骤/审批门 → 审批通过/驳回 → 取消
+RUN=$(curl -s -X POST "$BASE/api/workflows/contract_review/runs" -H "$AUTH" -H "Content-Type: application/json" \
+  -d "{\"inputs\":{\"contract_id\":\"$CID\"},\"idempotency_key\":\"cli-demo-001\"}" \
+  | python -c "import sys,json; print(json.load(sys.stdin)['run']['id'])")
+curl -s "$BASE/api/workflows" -H "$AUTH"
+curl -s "$BASE/api/workflow-runs/$RUN" -H "$AUTH"
+curl -s -X POST "$BASE/api/workflow-runs/$RUN/decision" -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"approved":true,"note":"同意按审查结论推进"}'
 ```
 
 故障助手主要接口：
@@ -281,12 +330,14 @@ curl -s "$BASE/api/incident/telemetry/services/order-service?window_minutes=15&s
 
 故障助手响应字段：`answer`、`mode`（`incident_llm|incident_offline_triage|blocked`）、`status`（`diagnosed|ungrounded|pending_confirmation|answered|offline_triage|needs_service|blocked`）、`service`、`scenario`、`severity`、`diagnosis`（`summary/severity/affected_service/hypotheses[]/recommended_actions[]/missing_info/no_fault_evidence/speculative_dropped`）、`evidence[]`（`id/type/tool/title/summary/source/data`）、`tool_trace[]`、`pending_confirmation`、`dropped_ungrounded`、`dropped_speculative`、`run_id`、`thread_id`、`log_id`、`latency_ms`、`input_tokens`、`output_tokens`。
 
+工作流接口：`GET /api/workflows`、`GET /api/workflows/{workflow_id}`、`POST /api/workflows/{workflow_id}/runs`、`GET /api/workflow-runs`、`GET /api/workflow-runs/{run_id}`、`POST /api/workflow-runs/{run_id}/decision`、`POST /api/workflow-runs/{run_id}/cancel`（审批通过后剩余节点在后台线程继续执行，前端轮询 `/api/workflow-runs/{run_id}`）。
+
 合同接口：`POST/GET /api/contracts`、`GET /api/contracts/{id}`、`POST /api/contracts/{id}/review[?force=]`、`POST /api/contracts/{id}/review/async[?force=]`、`GET /api/contracts/review-jobs/{job_id}[/events]`、`POST /api/contracts/{id}/findings/{fid}/decision`、`GET /api/contracts/{id}/report`、`GET /api/contracts/{id}/redline.docx`、`GET /api/contracts/{id}/diff`、`GET /api/contracts/analytics`、`DELETE /api/contracts/{id}`。
 
 ## 测试与评测
 
 ```bash
-.venv\Scripts\python -m pytest -q                       # 74 passed
+.venv\Scripts\python -m pytest -q                       # 84 passed
 .venv\Scripts\python scripts\scan_secrets.py             # 密钥扫描：0 hit
 
 # 故障助手：离线 fixture + 场景隔离门禁（CI 使用）；真实模型评测
@@ -301,7 +352,7 @@ curl -s "$BASE/api/incident/telemetry/services/order-service?window_minutes=15&s
 .venv\Scripts\python scripts\run_eval.py --top-k 3 --gate --min-hit1 0.85 --min-hitk 0.95 --min-mrr 0.90
 ```
 
-测试覆盖（74 个）：解析/切块/检索/Embedding/HTTP stub 端到端、可观测性、Agent（工具/确认/幂等/过期/限额/降级/多轮/确认续跑/SSE）、安全（登录/401/RBAC/ACL/注入/限流/预算）、合同（条款解析/逐字引用/一致性/实体/PII/校验员/JSON 重试/可执行修订/修订稿/缓存/异步/diff/法务权限/统计），以及**故障助手 11 个测试**（遥测 fixture 异常与过滤、证据化诊断与持久化、不存在的证据编号丢弃 / 全部无证据 `ungrounded`、正常指标对照、离线初筛、需审批确认建单与幂等、模型漏调时自动生成待确认工单、API 权限/越权审计/复盘导出/遥测接口、注入拦截、工具错误与输出字符预算、正常指标下推测性假设丢弃）。
+测试覆盖（84 个）：解析/切块/检索/Embedding/HTTP stub 端到端、可观测性、Agent（工具/确认/幂等/过期/限额/降级/多轮/确认续跑/SSE）、安全（登录/401/RBAC/ACL/注入/限流/预算）、合同（条款解析/逐字引用/一致性/实体/PII/校验员/JSON 重试/可执行修订/修订稿/缓存/异步/diff/法务权限/统计），**故障助手 11 个测试**（遥测 fixture 异常与过滤、证据化诊断与持久化、不存在的证据编号丢弃 / 全部无证据 `ungrounded`、正常指标对照、离线初筛、需审批确认建单与幂等、模型漏调时自动生成待确认工单、API 权限/越权审计/复盘导出/遥测接口、注入拦截、工具错误与输出字符预算、正常指标下推测性假设丢弃），以及**流程自动化 10 个测试**（环检测与缺失依赖、条件运算符、分支与 `tolerate_skip` 聚合、重试复用幂等键、失败传播、审批门跨实例恢复/驳回/取消、合同审查高风险与低风险两条路径、幂等键/取消/参数校验、RBAC 越权与 401/403/409）。
 
 ### 故障助手真实模型评测（2026-12-21，`qwen-plus`，8 个案例）
 
@@ -334,17 +385,20 @@ curl -s "$BASE/api/incident/telemetry/services/order-service?window_minutes=15&s
 contract-review-agent/
 ├─ app/
 │  ├─ main.py            # 路由：auth / documents / query(+stream) / agent(+confirm) / tickets /
-│  │                     #       incident(+telemetry/incidents/postmortem) / contracts* / logs / stats / audit
+│  │                     #       incident(+telemetry/incidents/postmortem) / contracts* / workflows* / logs / stats / audit
 │  ├─ incident_service.py # 故障助手：LangGraph prefetch→agent↔tools→diagnose、证据校验、建单回退、复盘
 │  ├─ incident_data.py   # 场景隔离模拟遥测（7 服务 / 8 场景：指标、日志、变更）
 │  ├─ agent_service.py   # 通用工具 Agent（search_knowledge / get_ticket / create_ticket）
+│  ├─ workflow_engine.py / workflow_service.py  # 通用 DAG 引擎 + 合同审查处理器与运行管理
 │  ├─ contracts.py / redaction.py / redline_docx.py / prompts.py / config.py
 │  ├─ security.py / guardrails.py / rate_limit.py / observability.py
 │  ├─ ingest.py / parsers.py / chunking.py / text.py / embeddings.py / vector_store.py
 │  ├─ index.py / retrieval.py / query_service.py / generation.py
 │  ├─ store.py           # users/sessions/documents/chunks/meta/tickets/pending_actions/agent_threads/
-│  │                     # audit_log/query_logs/contracts*/contract_review_jobs/incident_runs
-│  └─ static/index.html  # 登录、Agent/RAG/合同审核/故障助手 四模式、证据与诊断卡片
+│  │                     # audit_log/query_logs/contracts*/contract_review_jobs/incident_runs/
+│  │                     # workflow_runs/workflow_steps/workflow_events
+│  └─ static/index.html  # 登录、Agent/RAG/合同审核/故障助手/流程中心 五模式
+├─ workflows/contract_review.yaml    # 合同审查流程 DAG（7 节点：解析→审查→风险分支→审批门→修订稿/快速通道→收尾）
 ├─ playbooks/purchase_service.json   # 采购/服务合同：10 规则 + 3 启发式 + 4 一致性检查（v2026-12-21.r2）
 ├─ playbooks/nda.json                # 保密协议：8 规则 + 1 一致性检查（v2026-12-21.r1）
 ├─ sample_contracts/                 # 4 份合成合同
@@ -354,10 +408,10 @@ contract-review-agent/
 ├─ eval/incident_cases.json          # 8 个故障助手评测案例（6 故障 + 1 正常对照 + 1 非故障知识）
 ├─ scripts/                          # seed_samples.py / run_eval.py / run_contract_eval.py /
 │                                    # run_incident_eval.py / run_answer_eval.py / reindex.py / scan_secrets.py
-├─ docs/screenshots/                 # 8 张界面截图（含故障助手诊断与证据视图）
-├─ tests/                            # 74 个 pytest（含 test_incident.py 11 个）
+├─ docs/screenshots/                 # 10 张界面截图（含流程中心审批门与完成视图）
+├─ tests/                            # 84 个 pytest（含 test_incident.py 11 个、test_workflows.py 10 个）
 ├─ .github/workflows/                # ci.yml（密钥扫描 + 74 tests + 三套离线门禁 + Docker 烟雾）/ release-image / live-eval
-├─ Dockerfile / docker-compose.yml / .dockerignore / .env.example / start_server.bat
+├─ Dockerfile（COPY app/playbooks/sample_*/scripts/eval/workflows）/ docker-compose.yml / .dockerignore / .env.example / start_server.bat
 └─ README.md / ROADMAP.md / JD-GAP-ANALYSIS.md
 ```
 
@@ -371,7 +425,11 @@ contract-review-agent/
 - **逐字引用回填（合同）**：LLM 只提供引文，服务端按忽略空白差异定位并回填原文切片，引用永远可逐字验证；找不到引用的发现丢弃并计数。
 - **确定性优先 + LLM 语义补充（合同）**：缺失条款、金额大小写、仲裁/诉讼冲突、附件引用、空白字段等由确定性规则完成；独立校验员只输出 `valid/invalid/uncertain`。
 - **Word 原生修订**：直接写 OOXML `w:ins / w:del`，可在 Word 中接受/拒绝；重叠/批注类建议进入附录。
-- **最小权限**：合同复核仅 `legal_reviewer / approver / admin`；故障记录仅创建者与 `approver/admin` 可见；越权访问返回 403 并写审计。
+- **最小权限**：合同复核仅 `legal_reviewer / approver / admin`；故障记录仅创建者与 `approver/admin` 可见；流程运行仅发起人与 `legal_reviewer / approver / admin` 可见，审批角色由 gate 配置决定；越权访问返回 403 并写审计。
+- **工作流是数据，引擎与业务解耦**：合同审查流程写在 `workflows/contract_review.yaml`，节点处理器只做业务调用；新增/调整流程主要改 YAML 与注册 handler，不碰引擎。
+- **挂起不是阻塞线程**：审批门把「等待」写成持久状态（`waiting_approval` + `waiting` 步骤），审批后从该节点继续；测试里用全新 Engine 实例验证「换进程也能恢复」。
+- **重试必须配幂等键**：每次尝试使用同一确定性 `idempotency_key`，副作用方按键去重——没有幂等的重试只会重复建单。
+- **失败与跳过显式传播**：失败节点使运行 `failed`、下游 `skipped`；分支未选中同样 `skipped`；聚合节点必须 `tolerate_skip: true` 才允许部分分支缺失。
 
 ## 当前限制（诚实说明）
 
@@ -383,6 +441,9 @@ contract-review-agent/
 - **复盘是草稿**：`postmortem` 仅根据本次运行生成，待人工补充影响范围、时间线与改进项；导出格式为 Markdown，没有 DOCX/PDF 模板。
 - **合同规则库有限**：仅采购/服务与 NDA 两套合成规则库，未经法务审核，不构成法律意见；真实评测仍有 4 个规则级额外发现（过度报告）。
 - **合同解析与脱敏为启发式**：PDF 无 OCR，扫描件/复杂表格弱；PII 仅覆盖身份证/银行卡/手机号/邮箱；修订稿不保留原样式，批注类仅附录。
+- **工作流引擎为单进程同步顺序执行**：节点逐个执行，无线程池/持久化队列、无并行 fan-out、无循环/子工作流节点；后台运行依赖进程内线程，进程重启会遗留 `running` 状态的运行（没有恢复扫描器，需要重新发起）；没有节点级超时。
+- **审批门无超时与通知**：gate 没有 TTL、自动升级、提醒或邮件/IM 通知，等待中的运行只能人工通过/驳回/取消；没有 Webhook/定时触发、可视化画布、运行回放 UI（事件日志只能查看），前端通过 1.5 秒轮询而非 SSE 更新。
+- **只有一条真实业务工作流**：引擎是通用的，但目前只接入 `contract_review`；合同节点复用既有 `run_contract_review`（默认命中缓存，`force` 才重算），并未把规则、LLM、校验、修订稿拆成独立节点，步骤粒度为「规则+LLM 审查」一级；`redline` 节点只计算修订稿字节与哈希，下载仍走既有合同接口；`fast_track` 只是流程分支标记，没有真的跳过法务复核。
 - **身份与权限为本地实现**：无 SSO/OIDC/MFA/改密；演示账号密码公开，上线前必须 `APP_SEED_DEMO_USERS=0` 并改密；单租户部门/密级 ACL；故障记录只按创建人/审批角色隔离，未做部门级 ACL。
 - **异步任务与缓存是单进程级**：合同异步审查为进程内线程，重启会遗留 `running` 任务；限流不跨进程；合同缓存不按租户隔离。
 - **验证边界**：真实模型仅实测 DashScope `text-embedding-v4` + `qwen-plus`；远程 Qdrant、`docker-compose.yml`、`release-image.yml`（GHCR）、`live-eval.yml`（需仓库 Secret）尚未实际触发；CI 的 Docker 构建与容器烟雾测试在 GitHub Runner 上通过；本机没有 Docker。
@@ -394,6 +455,7 @@ contract-review-agent/
 - **故障评测扩容**：30–50 个故障场景（含级联、干扰项、噪音日志、超长输出）、人工标注根因与必需证据，测 per-case precision/recall 与误报率；固定回归集
 - **处置闭环**：经人工审批的回滚/重启建议（先 mock 为 pending action，再对接发布系统），工单与 incident_run 关联、更新与关闭
 - **合同主线**：真实脱敏合同与法务共建规则库（劳动/租赁/SaaS/股权），规则版本审签，CUAD/LegalBench 样本，DOCX 批注与版本管理 UI
+- **流程平台化**：把故障助手处置（回滚/重启/扩容）做成「诊断 → 人工审批 → 执行 pending action」工作流；补齐并行/子工作流/循环节点、持久化执行队列与崩溃恢复扫描、审批门超时与通知、Webhook/定时触发、运行回放与可视化画布；合同流程拆细为规则/LLM/校验/修订稿独立节点
 - **平台化**：OIDC/SSO、中央密钥管理、集中不可篡改审计、Langfuse/OTel、任务队列与多实例、Embedding/合同/故障成本预算告警
 
 详见 `ROADMAP.md` 与 `JD-GAP-ANALYSIS.md`。

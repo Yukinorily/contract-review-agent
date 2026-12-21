@@ -1,6 +1,6 @@
 # 版本迭代路线图
 
-> 当前最新版本：**v1.1.0（正式版 + 故障助手）**；下方按版本从早到晚记录迭代历史与剩余待办。
+> 当前最新版本：**v1.2.0（正式版 + 故障助手 + 流程自动化）**；下方按版本从早到晚记录迭代历史与剩余待办。
 
 > 原则：每一版都能独立运行、可评测、可演示；优先补 JD 里权重最高但 v0.1 还缺的能力。
 > 参考仓库在项目根目录 `references/`（浅克隆），对应关系写在每一步里。
@@ -148,9 +148,26 @@
 - 文档生成 / 审核：周报、需求评审意见、合规检查清单（参考 `gpt-researcher` / `open_deep_research`；合同审核已单独起头）
 - 数据分析：自然语言查业务库 + SQL 校验 + 图表（参考 `WrenAI` / `vanna`）
 - 研发辅助：代码库问答、issue 摘要、测试用例草稿（参考 `aider` / `OpenHands`）
-- 流程自动化：把工单/审批流程接到 Agent（参考 `n8n`）
+- 流程自动化：把工单/审批流程接到 Agent（参考 `n8n`）——v1.2 已落地 DAG 工作流引擎与合同审查流程，待扩展更多业务工作流与触发方式
 
 记录真实的采用指标（每周使用次数、节省时间、失败类型分布；**没有真实数据就不要编**）。
+
+## v1.2 流程自动化 · Workflow Automation（2026-12-21 已完成）
+
+已完成（84 个 pytest，其中 `tests/test_workflows.py` 10 个）：
+- [x] **通用 DAG 工作流引擎**（`app/workflow_engine.py`）：YAML/JSON 声明式定义（`workflows/*.yaml`）、结构校验、Kahn 拓扑排序与环检测、`definition_hash` 内容指纹、`task / condition / gate` 三种节点、`run_if` 守卫与 `tolerate_skip` 聚合、跳过传播、失败传播
+- [x] **持久化与恢复**：`workflow_runs / workflow_steps / workflow_events` 三张表；步骤保存输入输出快照、尝试次数、耗时、幂等键；审批门挂起为 `waiting_approval`，审批通过后从该节点恢复（测试验证换一个 Engine 实例也能恢复）；驳回/取消终止并跳过下游
+- [x] **重试 + 幂等键**：`retries` / `retry_delay_ms`；每次尝试复用确定性 `idempotency_key = sha1(run_id|node_id|上游输出)`；重试/失败事件落库
+- [x] **合同审查工作流**（`workflows/contract_review.yaml`，7 节点）：`parse_contract → review_contract(retries=1) → risk_gate → legal_approval(gate) → redline | fast_track → finalize(tolerate_skip)`；处理器复用既有合同审查/修订稿能力，无 LLM 时走 `rules_only`
+- [x] **API 与权限**：`GET /api/workflows`、`GET /api/workflows/{id}`、`POST /api/workflows/{id}/runs`（支持 `idempotency_key`）、`GET /api/workflow-runs`、`GET /api/workflow-runs/{id}`、`POST /api/workflow-runs/{id}/decision`、`POST /api/workflow-runs/{id}/cancel`；运行按发起人隔离（`legal_reviewer / approver / admin` 可见全部）；审批角色取自 gate 配置；启动/审批/取消写 `audit_log`；`/api/health` 新增 `workflow_automation` 段
+- [x] **前端「流程中心」**：合同选择 + 启动、运行列表自动刷新、步骤时间线（状态/尝试/耗时/幂等键/输出快照）、审批门卡片（通过/驳回 + 意见）、事件日志
+- [x] **文档与截图**：README v1.2、新增 2 张流程中心截图（`09-workflow-gate.png`、`10-workflow-completed.png`）、Dockerfile 复制 `workflows/`、requirements 增加 `pyyaml`
+
+仍待（从单机演示走向平台）：
+- [ ] 并行 fan-out / 循环 / 子工作流节点；持久化任务队列与崩溃恢复扫描（目前进程重启会遗留 `running` 运行）
+- [ ] 审批门超时（TTL）、自动升级/提醒、通知渠道（邮件/IM）；Webhook / 定时 / 事件触发
+- [ ] 可视化画布、运行回放 UI；工作流运行 SSE；节点级超时与重试退避策略
+- [ ] 第二条业务工作流：故障处置（回滚/重启/扩容）经人工审批后执行 pending action；合同审查拆细为规则/LLM/校验/修订稿独立节点
 
 ## 面试时应该能讲清的 6 件事
 

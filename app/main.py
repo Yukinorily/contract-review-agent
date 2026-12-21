@@ -1,4 +1,4 @@
-"""FastAPI entrypoint for the enterprise knowledge base, contract review & incident copilot platform (v1.1).
+"""FastAPI entrypoint for the enterprise knowledge base, contract review, incident copilot & workflow automation platform (v1.2).
 
 v1.0: local login + RBAC, document/contract department & classification ACL
 enforced in both Qdrant and BM25 retrieval, guardrails, rate limiting, daily
@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import contracts as contract_service
-from . import incident_data, incident_service, observability, security, store
+from . import incident_data, incident_service, observability, security, store, workflow_service
 from .agent_service import resume_after_confirmation, run_agent
 from .config import Settings
 from .embeddings import EmbeddingError, build_embedding_provider
@@ -31,6 +31,7 @@ from .ingest import ingest_bytes
 from .query_service import run_query, run_query_stream
 from .rate_limit import RateLimiter
 from .vector_store import VectorStoreError
+from .workflow_engine import WorkflowError, WorkflowNotFound, WorkflowStateError
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 THREAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
@@ -68,6 +69,18 @@ class ConfirmRequest(BaseModel):
 class ContractDecisionRequest(BaseModel):
     decision: str = Field(..., pattern="^(accepted|rejected|pending)$")
     note: str | None = Field(default=None, max_length=500)
+
+
+class WorkflowRunRequest(BaseModel):
+    inputs: dict = Field(default_factory=dict)
+    title: str | None = Field(default=None, max_length=120)
+    idempotency_key: str | None = Field(default=None, max_length=80)
+
+
+class WorkflowDecisionRequest(BaseModel):
+    approved: bool
+    note: str | None = Field(default=None, max_length=500)
+    node_id: str | None = Field(default=None, max_length=60)
 
 
 class IncidentChatRequest(BaseModel):
@@ -117,12 +130,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="企业知识库、合同审核与故障助手平台",
         description=(
-            "企业知识库、LangGraph Agent、合同审核与故障响应 Copilot 平台 v1.1.0：本地登录/RBAC（含法务复核角色）、"
+            "企业知识库、LangGraph Agent、合同审核、故障响应 Copilot 与流程自动化平台 v1.2.0：本地登录/RBAC（含法务复核角色）、"
             "文档与合同部门/密级过滤、工具授权与人工确认、多轮会话、SSE 流式回答、合同条款解析与规则审查、"
             "可执行修订与 Word 修订稿导出、独立校验、PII 脱敏、异步审查任务、版本对比与规则统计；"
-            "故障助手提供指标/日志/变更/Runbook 证据收集、结构化诊断与证据校验、故障工单人工确认和复盘导出。"
+            "故障助手提供指标/日志/变更/Runbook 证据收集、结构化诊断与证据校验、故障工单人工确认和复盘导出；"
+            "流程自动化提供 YAML/JSON DAG 工作流引擎：拓扑排序、条件分支、重试与幂等键、人工审批门挂起/恢复、步骤快照与事件日志。"
         ),
-        version="1.1.0",
+        version="1.2.0",
     )
     app.state.settings = settings
     app.state.provider = provider
@@ -258,12 +272,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def index_head() -> Response:
         return Response(status_code=200)
 
+    def _workflow_definitions_safe() -> list[dict]:
+        try:
+            items = workflow_service.list_workflows(settings)
+        except Exception:  # noqa: BLE001 - broken definitions must not break health
+            return []
+        return [
+            {key: item[key] for key in ("id", "name", "version", "hash", "node_count", "description")}
+            for item in items
+        ]
+
     @app.get("/api/health")
     def health() -> dict:
         status = index_status(settings, provider, vector_store)
         return {
             "status": "ok",
-            "version": "1.1.0",
+            "version": "1.2.0",
             "llm_configured": settings.llm_enabled,
             "llm_model": settings.llm_model if settings.llm_enabled else None,
             "prompt_version": observability.active_prompt_version(settings),
@@ -366,6 +390,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "postmortem": "GET /api/incidents/{run_id}/postmortem",
                     "telemetry_services": "GET /api/incident/telemetry/services",
                     "telemetry_snapshot": "GET /api/incident/telemetry/services/{service}",
+                },
+            },
+            "workflow_automation": {
+                "enabled": True,
+                "engine": "sqlite-backed DAG engine (app/workflow_engine.py)",
+                "features": [
+                    "yaml_dag_definitions",
+                    "topological_order",
+                    "cycle_detection",
+                    "condition_branching",
+                    "run_if_guards",
+                    "skip_propagation",
+                    "retry_with_idempotency_key",
+                    "durable_approval_gates",
+                    "run_resume",
+                    "step_snapshots",
+                    "append_only_events",
+                ],
+                "definitions": _workflow_definitions_safe(),
+                "gate_roles_default": ["legal_reviewer", "approver", "admin"],
+                "endpoints": {
+                    "list": "GET /api/workflows",
+                    "detail": "GET /api/workflows/{workflow_id}",
+                    "start": "POST /api/workflows/{workflow_id}/runs",
+                    "runs": "GET /api/workflow-runs",
+                    "run": "GET /api/workflow-runs/{run_id}",
+                    "decision": "POST /api/workflow-runs/{run_id}/decision",
+                    "cancel": "POST /api/workflow-runs/{run_id}/cancel",
                 },
             },
             "corpus": store.corpus_stats(settings.db_path),
@@ -1057,6 +1109,142 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             media_type="text/markdown; charset=utf-8",
             headers={"Content-Disposition": disposition},
         )
+
+
+    # ------------------------------------------------- workflow automation v1.2
+    def _visible_run_or_404(run_id: str, user: dict) -> dict:
+        run = store.get_workflow_run(settings.db_path, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="流程运行不存在")
+        privileged = security.is_anonymous(user) or user.get("role") in {
+            "approver", "admin", "legal_reviewer",
+        }
+        if not privileged and run.get("created_by") != user.get("username"):
+            store.audit(settings.db_path, actor_for(user), "workflow_run_view", {"run_id": run_id}, "forbidden")
+            raise HTTPException(status_code=403, detail="无权查看他人的流程运行记录")
+        return run
+
+    def _workflow_http_error(exc: Exception) -> HTTPException:
+        if isinstance(exc, WorkflowNotFound):
+            return HTTPException(status_code=404, detail=str(exc))
+        if isinstance(exc, WorkflowStateError):
+            return HTTPException(status_code=409, detail=str(exc))
+        if isinstance(exc, PermissionError):
+            return HTTPException(status_code=403, detail=str(exc))
+        return HTTPException(status_code=422, detail=str(exc))
+
+    @app.get("/api/workflows")
+    def list_workflows(user: dict = Depends(current_user)) -> dict:
+        try:
+            workflows = workflow_service.list_workflows(settings)
+        except WorkflowError as exc:
+            raise HTTPException(status_code=500, detail=f"工作流定义加载失败: {exc}") from exc
+        return {"workflows": workflows, "gate_roles_default": ["legal_reviewer", "approver", "admin"]}
+
+    @app.get("/api/workflows/{workflow_id}")
+    def get_workflow(workflow_id: str, user: dict = Depends(current_user)) -> dict:
+        try:
+            return {"workflow": workflow_service.get_workflow(settings, workflow_id)}
+        except WorkflowError as exc:
+            raise _workflow_http_error(exc) from exc
+
+    @app.post("/api/workflows/{workflow_id}/runs")
+    def start_workflow_run(
+        workflow_id: str,
+        payload: WorkflowRunRequest,
+        request: Request,
+        user: dict = Depends(current_user),
+    ) -> dict:
+        enforce_rate(request, user)
+        actor = actor_for(user)
+        inputs = dict(payload.inputs or {})
+        title = payload.title
+        if inputs.get("contract_id"):
+            contract = _visible_contract_or_404(str(inputs["contract_id"]).strip(), user)
+            if workflow_id == "contract_review" and not title:
+                title = f"合同审查：{contract['filename']}"
+        if workflow_id == "contract_review" and not str(inputs.get("contract_id") or "").strip():
+            raise HTTPException(status_code=422, detail="缺少必填输入: contract_id")
+        try:
+            return workflow_service.start_run(
+                settings,
+                workflow_id,
+                inputs,
+                actor=actor,
+                title=title,
+                idempotency_key=payload.idempotency_key,
+                background=True,
+            )
+        except (WorkflowError, PermissionError) as exc:
+            raise _workflow_http_error(exc) from exc
+
+    @app.get("/api/workflow-runs")
+    def list_workflow_runs(
+        limit: int = Query(default=30, ge=1, le=100),
+        workflow_id: str | None = Query(default=None),
+        status: str | None = Query(default=None),
+        user: dict = Depends(current_user),
+    ) -> dict:
+        try:
+            runs = workflow_service.list_runs(
+                settings, limit=limit, workflow_id=workflow_id, status=status, user=user
+            )
+        except WorkflowError as exc:
+            raise _workflow_http_error(exc) from exc
+        return {"runs": runs}
+
+    @app.get("/api/workflow-runs/{run_id}")
+    def get_workflow_run(run_id: str, user: dict = Depends(current_user)) -> dict:
+        _visible_run_or_404(run_id, user)
+        try:
+            return workflow_service.get_run_detail(settings, run_id)
+        except WorkflowError as exc:
+            raise _workflow_http_error(exc) from exc
+
+    @app.post("/api/workflow-runs/{run_id}/decision")
+    def decide_workflow_run(
+        run_id: str,
+        payload: WorkflowDecisionRequest,
+        request: Request,
+        user: dict = Depends(current_user),
+    ) -> dict:
+        enforce_rate(request, user)
+        _visible_run_or_404(run_id, user)
+        actor = actor_for(user)
+        try:
+            return workflow_service.decide_run(
+                settings,
+                run_id,
+                approved=payload.approved,
+                actor=actor,
+                note=payload.note,
+                node_id=payload.node_id,
+                user=user,
+                background=True,
+            )
+        except PermissionError as exc:
+            store.audit(
+                settings.db_path,
+                actor,
+                "workflow_gate_decision",
+                {"run_id": run_id, "approved": bool(payload.approved)},
+                "forbidden",
+            )
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except WorkflowError as exc:
+            raise _workflow_http_error(exc) from exc
+
+    @app.post("/api/workflow-runs/{run_id}/cancel")
+    def cancel_workflow_run(run_id: str, user: dict = Depends(current_user)) -> dict:
+        _visible_run_or_404(run_id, user)
+        try:
+            return workflow_service.cancel_run(
+                settings, run_id, actor=actor_for(user), user=user
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        except WorkflowError as exc:
+            raise _workflow_http_error(exc) from exc
 
     return app
 
