@@ -148,7 +148,20 @@ python -m venv .venv
 
 ## 上传 GitHub 与 CI/CD
 
-当前仓库已初始化在 `mvp/` 的 `main` 分支（提交历史完整），**尚未配置 remote、尚未在 GitHub 实际运行**；`.env` 与 `data/` 已在 `.gitignore`，`技术讲解-全链路.md` 只是本地文件（已加入 `.git/info/exclude`，不会推上去）。
+当前仓库已推送到 <https://github.com/Yukinorily/contract-review-agent>（公开仓库，`main` 分支，2026-12-21）；GitHub Actions 的 `ci` 已实际运行通过（tests + 两个离线门禁 + docker build + smoke test 全绿）。`.env` 与 `data/` 已在 `.gitignore`，`技术讲解-全链路.md` 只是本地文件（已加入 `.git/info/exclude`，不会推上去）。
+
+**注意：该远端仓库是 SHA-256 对象格式**（clone 会自动识别）。`actions/checkout@v4` 会初始化 SHA-1 仓库并报 `mismatched algorithms: client sha1; server sha256`，因此三个 workflow 都改用显式 checkout 步骤：
+
+```yaml
+- name: Checkout (SHA-256 repository)
+  run: |
+    git init --object-format=sha256 .
+    git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+    git fetch --depth=1 origin "${GITHUB_REF}"
+    git checkout --detach FETCH_HEAD
+```
+
+当前仓库公开、匿名抓取即可；若改为私有需在该步骤加鉴权 header。本机 `mvp/` 也已切到 SHA-256 仓库并跟踪 `origin/main`，推送仍按下方方式使用凭据助手 / PAT，不要把 token 写进 remote URL 或提交。
 
 ### 1. 推送仓库
 
@@ -230,7 +243,7 @@ MVP_BM25_SCORE_THRESHOLD=2.5
 - 部署后建议前置 Caddy/Nginx 做 HTTPS 与反向代理，持久化 `/data` 并做备份；`docker compose`（本目录）也可在服务器上直接构建运行。
 - 全自动部署到 VPS 可以在仓库加一个 deploy workflow（SSH 到服务器执行 `docker pull` + `docker compose up -d`），需要新建 Secrets：`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`；**截至当前尚未添加**（需要你提供目标服务器信息后再加）。
 - 托管平台（Render / Railway / Fly.io / K8s 等）同样可以直接用 GHCR 镜像部署；本仓库未内置这些平台的配置。
-- **诚实说明**：本机没有 Docker 和 GitHub 远端，`docker-build`、`release-image`、GitHub Actions 都**尚未实际跑过**；workflow YAML 已本地解析校验、等价离线命令已跑通，Dockerfile 与工作流会在首次 push 后由 GitHub 验证（若失败看 Actions 日志修）。
+- **诚实说明**：`ci.yml` 已在 GitHub Actions 实际运行通过（2026-12-21 push `main` 的 run `50714238447`：tests、两个离线门禁、Docker 构建与容器烟雾测试全部 success）；`release-image.yml`（需推 `v*` tag）与 `live-eval.yml`（需手动 + 仓库 Secret）**尚未实际触发**；`docker-compose.yml` 与远程 Qdrant 未在真实环境验证。
 
 ## 配置
 
@@ -341,7 +354,7 @@ cd mvp
 
 测试覆盖：解析/切块/检索/Embedding/HTTP stub 端到端、可观测性、Agent（工具/确认/幂等/过期/限额/降级）、v0.5 安全（登录/401/RBAC/ACL/注入/限流/预算/审批/工单 ACL/多轮/确认后续跑/SSE），以及 **v0.6 合同审核**（条款分段与偏移、引用逐字定位、规则缺失检测、启发式、LLM 发现校验/伪造引用丢弃/错条款号自动重定位、人工复核、报告导出、合同 ACL）。
 
-CI 等价离线命令（无 Key，`local_hash`）已在本地跑通；v0.6 后全量测试为 **50 passed**。`ci.yml` 现包含两套离线门禁（检索 30 题 + 合同规则评测）与 Docker 构建烟雾测试，但**尚未在 GitHub 实际运行**，见「上传 GitHub 与 CI/CD」。
+CI 等价离线命令（无 Key，`local_hash`）已在本地跑通；v0.6 后全量测试为 **50 passed**。`ci.yml` 已在 GitHub Actions 实际运行通过（run `50714238447`，push `main` 提交 `5cf044e`）：`pytest`、检索 30 题离线门禁、合同规则离线门禁、Docker 构建 + 容器烟雾测试全部 success，见「上传 GitHub 与 CI/CD」。
 
 ### 实测记录（2026-12-21，合同审核 v0.6，DashScope `qwen-plus`）
 
@@ -439,8 +452,8 @@ mvp/
 - **限流/预算为单进程与演示级**：内存限流不跨 worker；每日预算按 UTC 日累计，无告警、无钉钉/邮件通知、无 LiteLLM 硬预算网关；Embedding token 仍未计入成本，单价默认 0。
 - **评测仍是小语料**：30 题围绕 5 篇样例文档合成，阈值 0.55/2.5 与门禁阈值只针对样例；`run_answer_eval.py` 是 LLM-as-judge 轻量替代，只在 3 题上验过运行，分数受评委模型偏差影响，不等于人工评测；未接入 Ragas/DeepEval。
 - **可观测性仍无外部 tracing**：没有 Langfuse/OpenTelemetry、看板、告警、日志轮转/保留/脱敏；`query_logs`/`audit_log` 可被有写权限者修改，不是不可篡改审计。
-- **CI 未在 GitHub 实际运行**：workflow 已写并做过 YAML 解析校验，等价命令已本地离线跑通（50 tests + 检索 30/30 + 合同规则门禁 PASS），但本地无 GitHub 远端、无 Docker，`docker-build`、`release-image` 和 Actions 均未实际执行；首次 push 后需看 Actions 日志验证并修正。另当前 `.github/workflows/ci.yml` 不跑真实 LLM 评测（避免 Key 泄漏与费用），真实模型评测只在手动 `live-eval` 进行。
-- **Docker 未验证**：本机无 Docker，`Dockerfile` / `docker-compose.yml` 未构建运行；compose 里也没有独立 Qdrant/Postgres/Redis。
+- **CI 覆盖仍有限**：GitHub Actions `ci` 只验证过 push 事件（run `50714238447`，全绿）；PR 事件、`release-image`（GHCR 推送）、`live-eval`（需仓库 Secret）尚未实际触发。`ci.yml` 不跑真实 LLM 评测（避免 Key 泄漏与费用），真实模型评测只在手动 `live-eval` 进行。
+- **Docker 只验证了构建与单容器运行**：GitHub Runner 上 `docker build` 与容器烟雾测试通过，但 `docker-compose.yml`（含持久化挂载/环境变量）和远程 Qdrant 未在真实环境验证；compose 里也没有独立 Qdrant/Postgres/Redis。
 - **未做的 RAG 深化**：无 Rerank、Query 改写（HyDE/多查询）、Docling/OCR 复杂解析、文档版本与增量替换、异步入库队列、回答缓存、负载/性能测试；PDF 仍只做文本抽取。
 - **只实测了 DashScope**：`text-embedding-v4` + `qwen-plus`；其他 OpenAI 兼容服务与远程 Qdrant 未实测。
 - **Key 只在本地 `mvp/.env`（gitignore）**：不要把 `.env` 提交或随目录分享；若曾在聊天/公开场合暴露 Key，请到控制台轮换。
@@ -452,6 +465,6 @@ mvp/
 - 接真实系统：工单/ITSM/知识库 API 或 MCP（替换 SQLite mock），用本地 stub 服务做契约测试，再上真实测试环境；可把合同审查结果写入法务工单（人工确认）
 - 深化 RAG：Rerank、Query 改写、Docling 复杂解析（扫描件/表格）、文档版本替换；每项用评测对比证明收益
 - 治理进阶：OIDC/SSO、审批链、输出护栏与红队测试、日志脱敏与保留策略、集中审计、合同 PII 脱敏
-- 工程化：push 到 GitHub 让 Actions 真跑（加入合同测试/评测门禁）；实测 Docker Compose（含 Qdrant）；接 Langfuse/OTel 与 Ragas/DeepEval；预算告警
+- 工程化：实测 Docker Compose（含 Qdrant）与远程 Qdrant；触发 `release-image` / `live-eval` 验证；接 Langfuse/OTel 与 Ragas/DeepEval；预算告警
 
 详见 `ROADMAP.md` 与 `JD-GAP-ANALYSIS.md`。

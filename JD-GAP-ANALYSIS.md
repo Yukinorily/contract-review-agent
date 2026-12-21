@@ -2,12 +2,12 @@
 
 > 对照对象：用户提供的「AI 应用开发工程师」JD
 > 项目状态：`mvp/` v0.6（2026-12-21 更新：新增**合同审核**场景 MVP）
-> 当前实测状态（2026-12-21）：DashScope `text-embedding-v4` + `qwen-plus` 实测；**50 个 pytest 通过**；检索 30 题真实与离线均 30/30；v0.5 的 RBAC/ACL/多轮 Agent/确认续跑/SSE 流式已实测；**v0.6 合同审核**：规则离线评测问题召回 5/8、缺失 2/2、引用 4/4；真实 LLM 评测问题召回 **8/8**、缺失 **2/2**、引用逐字 **19/19**，但规则级额外发现 **8**（对照合同仍报 3 条，存在过度报告）；真实 API 审查一份合成合同约 40.4 秒、13 条发现、引用全部原文逐字命中，人工复核+报告导出通过；CI 未在 GitHub 实际运行，Docker 与远程 Qdrant 未实测。评测仅基于 5 篇样例文档、3 份合成合同与 SQLite 示例工单。
+> 当前实测状态（2026-12-21）：DashScope `text-embedding-v4` + `qwen-plus` 实测；**50 个 pytest 通过**；检索 30 题真实与离线均 30/30；v0.5 的 RBAC/ACL/多轮 Agent/确认续跑/SSE 流式已实测；**v0.6 合同审核**：规则离线评测问题召回 5/8、缺失 2/2、引用 4/4；真实 LLM 评测问题召回 **8/8**、缺失 **2/2**、引用逐字 **19/19**，但规则级额外发现 **8**（对照合同仍报 3 条，存在过度报告）；真实 API 审查一份合成合同约 40.4 秒、13 条发现、引用全部原文逐字命中，人工复核+报告导出通过；GitHub Actions 的 `ci` 已实际运行通过（run 50714238447：pytest 50 个、检索 30 题门禁、合同规则门禁、Docker 构建与容器烟雾测试全部 success）；远程 Qdrant、docker-compose、release-image、live-eval 未实测。评测仅基于 5 篇样例文档、3 份合成合同与 SQLite 示例工单。
 
 ## 一句话结论
 
 当前项目是一个**具备 RAG、LangGraph Agent、安全治理和合同审核场景的完整 MVP**：真实模型、混合检索、部门/密级 ACL、本地登录/RBAC、写入确认、多轮 Agent、SSE 流式、合同条款解析 + 规则库 + LLM 审查 + 逐字引用校验 + 人工复核 + 报告导出均已可运行并有测试。
-但距离 JD 的「企业级实际使用」仍有硬差距：**没有真实业务系统/真实用户/真实合同**；合同规则库为合成演示且 LLM 会过度报告；Agent 工具仍是 SQLite mock；无输出护栏/红队、无 SSO、无 Langfuse/Ragas、CI 未在远端跑、Docker 未验证；资格项仍需个人经历回答。
+但距离 JD 的「企业级实际使用」仍有硬差距：**没有真实业务系统/真实用户/真实合同**；合同规则库为合成演示且 LLM 会过度报告；Agent 工具仍是 SQLite mock；无输出护栏/红队、无 SSO、无 Langfuse/Ragas；CI 与 Docker 构建已由 GitHub Actions 验证，但 docker-compose、远程 Qdrant、release-image、live-eval 未验证；资格项仍需个人经历回答。
 
 ## 一、逐项对照
 
@@ -102,7 +102,7 @@
 → 换真实脱敏语料，扩到 50+ 含同义改写/无答案/越权/多轮题，重标阈值，建立评测记录表（改动/指标/延迟/成本）；引入 Ragas/DeepEval 或人工抽检校准 judge。
 
 ### 4. 工程交付与观测闭环未完成
-CI 未在 GitHub 真跑、Docker 未实测、无 Langfuse/OTel、无告警、日志未脱敏/轮转、Embedding token 未计费、无异步入库/缓存/并发控制。
+docker-compose、远程 Qdrant、release-image、live-eval 未实测；无 Langfuse/OTel、无告警、日志未脱敏/轮转、Embedding token 未计费、无异步入库/缓存/并发控制。
 → push 到 GitHub 触发 Actions；实测 docker compose（含独立 Qdrant）；接 Langfuse/OTel；补预算告警与日志保留；再做小规模并发/负载测试。
 
 ### 5. 安全治理仍是「本地演示级」
@@ -120,7 +120,7 @@ CI 未在 GitHub 真跑、Docker 未实测、无 Langfuse/OTel、无告警、日
 
 ## 四、诚实边界
 
-- 本文不把「写了但未实测」算成已具备：DashScope Embedding/LLM、LangGraph Agent、流式、ACL、确认续跑、合同审查（真实 qwen-plus 端到端）均已用真实服务或测试验证，但**仅覆盖 5 篇样例语料、3 份合成合同与 SQLite 示例工单**；**GitHub Actions 未在远端实际运行、Docker、远程 Qdrant 未实测**；Rerank、Ragas/DeepEval、Langfuse、真实系统集成尚未实现。
+- 本文不把「写了但未实测」算成已具备：DashScope Embedding/LLM、LangGraph Agent、流式、ACL、确认续跑、合同审查（真实 qwen-plus 端到端）均已用真实服务或测试验证，但**仅覆盖 5 篇样例语料、3 份合成合同与 SQLite 示例工单**；**GitHub Actions `ci`（push main）与 Docker 构建已实际跑通（run 50714238447），但 docker-compose、远程 Qdrant、release-image、live-eval 未实测**；Rerank、Ragas/DeepEval、Langfuse、真实系统集成尚未实现。
 - v0.6 合同审核规则库为合成演示用规则（10 条 + 3 启发式），未经法务审核；评测仅 3 份合成合同：问题召回 8/8、缺失 2/2、引用逐字 19/19，**但规则级额外发现 8 条（对照合同仍报 3 条），存在过度报告**；结论仅作初审辅助，不构成法律意见，不能代表真实合同审查质量或 Precision。
 - v0.5 的认证/授权是本地演示实现（PBKDF2 + SQLite 会话 + 三角色 + 部门/密级 ACL），不是企业级 IAM；演示账号密码公开，上线前需关闭种子并改密。
 - Prompt 注入防护是启发式模式匹配 + Prompt 约束，**可被绕过**，不能作为完整安全方案。

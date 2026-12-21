@@ -37,7 +37,7 @@
 - [x] 每次请求记录本地 `query_logs`（kind、问题、mode/status、延迟拆分、输入/输出 token、估算费用、引用数、warning、反馈、meta）
 - [x] Prompt 版本化：`app/prompts.py` + `MVP_PROMPT_VERSION`，每次请求日志记录 `prompt_version`
 - [x] 用户反馈：`POST /api/logs/{id}/feedback`；`GET /api/stats` 汇总延迟 avg/p50/p95、tokens、费用、warning、好评率；界面显示运行指标与"有用/没用"
-- [x] 评测门禁：`run_eval.py --gate`（hit@1 / hit@k / MRR），评测扩到 30 题；`.github/workflows/ci.yml` 已写并校验（未在 GitHub 实际运行）
+- [x] 评测门禁：`run_eval.py --gate`（hit@1 / hit@k / MRR），评测扩到 30 题；`.github/workflows/ci.yml` 已在 GitHub Actions 实际运行通过（run 50714238447，含检索与合同两套离线门禁 + Docker 构建烟雾测试）
 仍待：
 - [ ] 接入 Ragas 或 DeepEval：忠实度、答案相关性、上下文召回/精确率
       （v0.5 已加轻量替代 `scripts/run_answer_eval.py`：LLM-as-judge 评分 faithfulness/citation_support/answer_relevance；小样本已跑通，未做 Ragas 对齐）
