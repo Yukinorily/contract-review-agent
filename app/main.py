@@ -1,4 +1,4 @@
-"""FastAPI entrypoint for the enterprise knowledge base & contract review platform (v1.0).
+"""FastAPI entrypoint for the enterprise knowledge base, contract review & incident copilot platform (v1.1).
 
 v1.0: local login + RBAC, document/contract department & classification ACL
 enforced in both Qdrant and BM25 retrieval, guardrails, rate limiting, daily
@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import contracts as contract_service
-from . import observability, security, store
+from . import incident_data, incident_service, observability, security, store
 from .agent_service import resume_after_confirmation, run_agent
 from .config import Settings
 from .embeddings import EmbeddingError, build_embedding_provider
@@ -70,6 +70,13 @@ class ContractDecisionRequest(BaseModel):
     note: str | None = Field(default=None, max_length=500)
 
 
+class IncidentChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=2000)
+    actor: str | None = Field(default=None, max_length=60)
+    thread_id: str | None = Field(default=None, max_length=64)
+    scenario: str | None = Field(default=None, max_length=60)
+
+
 CONFIRM_MESSAGES = {
     "approved": "已确认并创建工单。",
     "already_approved": "该确认单之前已执行过，返回已有结果（不会重复创建）。",
@@ -108,13 +115,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     limiter = RateLimiter()
 
     app = FastAPI(
-        title="企业知识库与合同审核平台",
+        title="企业知识库、合同审核与故障助手平台",
         description=(
-            "企业知识库、LangGraph Agent 与合同审核平台 v1.0.0：本地登录/RBAC（含法务复核角色）、文档与合同部门/密级过滤、"
-            "工具授权与人工确认、多轮会话、SSE 流式回答、合同条款解析与规则审查、可执行修订与 Word 修订稿导出、"
-            "独立校验、PII 脱敏、异步审查任务、版本对比与规则统计。"
+            "企业知识库、LangGraph Agent、合同审核与故障响应 Copilot 平台 v1.1.0：本地登录/RBAC（含法务复核角色）、"
+            "文档与合同部门/密级过滤、工具授权与人工确认、多轮会话、SSE 流式回答、合同条款解析与规则审查、"
+            "可执行修订与 Word 修订稿导出、独立校验、PII 脱敏、异步审查任务、版本对比与规则统计；"
+            "故障助手提供指标/日志/变更/Runbook 证据收集、结构化诊断与证据校验、故障工单人工确认和复盘导出。"
         ),
-        version="1.0.0",
+        version="1.1.0",
     )
     app.state.settings = settings
     app.state.provider = provider
@@ -255,7 +263,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         status = index_status(settings, provider, vector_store)
         return {
             "status": "ok",
-            "version": "1.0.0",
+            "version": "1.1.0",
             "llm_configured": settings.llm_enabled,
             "llm_model": settings.llm_model if settings.llm_enabled else None,
             "prompt_version": observability.active_prompt_version(settings),
@@ -337,6 +345,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "redline_docx": "GET /api/contracts/{id}/redline.docx",
                     "diff": "GET /api/contracts/{id}/diff?against={other_id}",
                     "analytics": "GET /api/contracts/analytics",
+                },
+            },
+            "incident_copilot": {
+                "enabled": True,
+                "workflow": "langgraph: tool loop -> structured diagnosis -> evidence validation -> optional ticket confirmation -> postmortem",
+                "tools": list(incident_service.TOOL_NAMES),
+                "services": [item["service"] for item in incident_data.list_services()],
+                "scenarios": [item["scenario"] for item in incident_data.list_scenarios()],
+                "default_scenario": settings.incident_default_scenario,
+                "scenario_isolation": "one simulated scenario at a time; non-target services stay at baseline",
+                "telemetry": "simulated fixtures (incident_data.py); replace with real metrics/logs/change APIs",
+                "evidence_grounding": "hypotheses must cite existing evidence_id; ungrounded hypotheses are dropped and counted",
+                "write_action": "create_ticket requires approver/admin confirmation (reuses /api/agent/confirm)",
+                "postmortem": "GET /api/incidents/{run_id}/postmortem",
+                "endpoints": {
+                    "chat": "POST /api/incident/chat",
+                    "runs": "GET /api/incidents",
+                    "run": "GET /api/incidents/{run_id}",
+                    "postmortem": "GET /api/incidents/{run_id}/postmortem",
+                    "telemetry_services": "GET /api/incident/telemetry/services",
+                    "telemetry_snapshot": "GET /api/incident/telemetry/services/{service}",
                 },
             },
             "corpus": store.corpus_stats(settings.db_path),
@@ -916,6 +945,118 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "ok",
         )
         return {"deleted": True, "id": contract_id}
+
+    # ------------------------------------------------------ incident copilot v1.1
+    def _visible_incident_or_404(run_id: str, user: dict) -> dict:
+        run = store.get_incident_run(settings.db_path, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="故障排查记录不存在")
+        privileged = security.is_anonymous(user) or user.get("role") in {"approver", "admin"}
+        if not privileged and run.get("actor") != user.get("username"):
+            store.audit(
+                settings.db_path,
+                actor_for(user),
+                "incident_view",
+                {"run_id": run_id},
+                "forbidden",
+            )
+            raise HTTPException(status_code=403, detail="无权查看他人的故障排查记录")
+        return run
+
+    @app.post("/api/incident/chat")
+    def incident_chat(
+        payload: IncidentChatRequest,
+        request: Request,
+        user: dict = Depends(current_user),
+    ) -> dict:
+        enforce_rate(request, user)
+        message = payload.message.strip()
+        if not message:
+            raise HTTPException(status_code=422, detail="消息不能为空")
+        thread_id = _normalize_thread_id(payload.thread_id)
+        try:
+            return incident_service.run_incident(
+                settings,
+                provider,
+                vector_store,
+                message,
+                actor=payload.actor or "demo-user",
+                user=user,
+                thread_id=thread_id,
+                scenario=payload.scenario,
+            )
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    @app.get("/api/incident/telemetry/services")
+    def incident_telemetry_services(user: dict = Depends(current_user)) -> dict:
+        return {
+            "services": incident_data.list_services(),
+            "scenarios": incident_data.list_scenarios(),
+            "data_source": "simulated_telemetry_fixture",
+            "hint": "替换 incident_data.py 为真实监控/日志/变更系统客户端即可接入真实环境",
+        }
+
+    @app.get("/api/incident/telemetry/services/{service}")
+    def incident_telemetry_snapshot(
+        service: str,
+        window_minutes: int = Query(default=15, ge=1, le=240),
+        scenario: str | None = Query(default=None),
+        user: dict = Depends(current_user),
+    ) -> dict:
+        key = incident_data.normalize_service(service)
+        if not key:
+            raise HTTPException(status_code=404, detail="未知服务")
+        return incident_data.telemetry_snapshot(key, window_minutes, scenario=scenario)
+
+    @app.get("/api/incidents")
+    def list_incidents(
+        limit: int = Query(default=20, ge=1, le=100),
+        user: dict = Depends(current_user),
+    ) -> dict:
+        privileged = security.is_anonymous(user) or user.get("role") in {"approver", "admin"}
+        actor = None if privileged else user.get("username")
+        runs = store.list_incident_runs(settings.db_path, limit=limit, actor=actor)
+        items = []
+        for run in runs:
+            diagnosis = run.get("diagnosis") or {}
+            items.append(
+                {
+                    "id": run["id"],
+                    "created_at": run.get("created_at"),
+                    "actor": run.get("actor"),
+                    "question": run.get("question"),
+                    "service": run.get("service"),
+                    "status": run.get("status"),
+                    "severity": run.get("severity"),
+                    "summary": run.get("summary"),
+                    "hypotheses": len(diagnosis.get("hypotheses") or []),
+                    "evidence_count": len(run.get("evidence") or []),
+                }
+            )
+        return {"incidents": items}
+
+    @app.get("/api/incidents/{run_id}")
+    def get_incident(run_id: str, user: dict = Depends(current_user)) -> dict:
+        return _visible_incident_or_404(run_id, user)
+
+    @app.get("/api/incidents/{run_id}/postmortem")
+    def incident_postmortem(run_id: str, user: dict = Depends(current_user)) -> Response:
+        run = _visible_incident_or_404(run_id, user)
+        markdown = incident_service.build_postmortem(run)
+        store.audit(
+            settings.db_path,
+            actor_for(user),
+            "incident_postmortem",
+            {"run_id": run_id, "service": run.get("service")},
+            "ok",
+        )
+        disposition = f"attachment; filename*=UTF-8''{quote('incident-' + run_id + '-postmortem.md')}"
+        return Response(
+            content=markdown,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": disposition},
+        )
 
     return app
 

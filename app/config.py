@@ -105,6 +105,10 @@ class Settings:
     contract_verify_llm: bool = True
     contract_pii_redaction: bool = True
     contract_json_retries: int = 1
+    # incident copilot (v1.1)
+    incident_tool_max_chars: int = 2600
+    incident_json_retries: int = 1
+    incident_default_scenario: str = "none"
     # observability / cost accounting (prices are per 1M tokens; 0 = not priced)
     llm_price_input_per_1m: float = 0.0
     llm_price_output_per_1m: float = 0.0
@@ -177,6 +181,9 @@ class Settings:
             contract_verify_llm=_env_bool("APP_CONTRACT_VERIFY_LLM", True),
             contract_pii_redaction=_env_bool("APP_CONTRACT_PII_REDACTION", True),
             contract_json_retries=max(0, min(3, _env_int("APP_CONTRACT_JSON_RETRIES", 1))),
+            incident_tool_max_chars=max(600, min(8000, _env_int("APP_INCIDENT_TOOL_MAX_CHARS", 2600))),
+            incident_json_retries=max(0, min(3, _env_int("APP_INCIDENT_JSON_RETRIES", 1))),
+            incident_default_scenario=(os.getenv("APP_INCIDENT_DEFAULT_SCENARIO", "none").strip().lower() or "none"),
             llm_price_input_per_1m=max(0.0, _env_float("APP_LLM_PRICE_INPUT_PER_1M", 0.0)),
             llm_price_output_per_1m=max(0.0, _env_float("APP_LLM_PRICE_OUTPUT_PER_1M", 0.0)),
             cost_currency=os.getenv("APP_COST_CURRENCY", "CNY").strip() or "CNY",

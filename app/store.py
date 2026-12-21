@@ -63,11 +63,38 @@ CREATE TABLE IF NOT EXISTS agent_threads (
     actor TEXT NOT NULL,
     messages_json TEXT NOT NULL,
     citations_json TEXT NOT NULL DEFAULT '[]',
+    evidence_json TEXT NOT NULL DEFAULT '[]',
     pending_id TEXT,
     status TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS incident_runs (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT,
+    actor TEXT NOT NULL,
+    question TEXT NOT NULL,
+    service TEXT,
+    scenario TEXT,
+    status TEXT NOT NULL,
+    severity TEXT,
+    summary TEXT,
+    diagnosis_json TEXT,
+    evidence_json TEXT,
+    tool_trace_json TEXT,
+    citations_json TEXT,
+    model TEXT,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    steps INTEGER NOT NULL DEFAULT 0,
+    tool_calls_used INTEGER NOT NULL DEFAULT 0,
+    latency_ms REAL NOT NULL DEFAULT 0,
+    prompt_version TEXT,
+    warning TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_incident_runs_created ON incident_runs(created_at);
+CREATE INDEX IF NOT EXISTS idx_incident_runs_actor ON incident_runs(actor);
 CREATE TABLE IF NOT EXISTS users (
     username TEXT PRIMARY KEY,
     password_hash TEXT NOT NULL,
@@ -247,6 +274,8 @@ def init_db(db_path: Path) -> None:
         _ensure_column(connection, "tickets", "department", "TEXT NOT NULL DEFAULT 'engineering'")
         _ensure_column(connection, "pending_actions", "thread_id", "TEXT")
         _ensure_column(connection, "pending_actions", "tool_call_id", "TEXT")
+        _ensure_column(connection, "agent_threads", "evidence_json", "TEXT NOT NULL DEFAULT '[]'")
+        _ensure_column(connection, "incident_runs", "scenario", "TEXT")
         # v1.0 contract review migrations
         _ensure_column(connection, "contracts", "previous_contract_id", "TEXT")
         _ensure_column(connection, "contracts", "tracked_changes", "INTEGER NOT NULL DEFAULT 0")
@@ -1075,6 +1104,7 @@ def get_thread(db_path: Path, thread_id: str) -> dict | None:
     item = dict(row)
     item["messages"] = json.loads(item.pop("messages_json") or "[]")
     item["citations"] = json.loads(item.pop("citations_json") or "[]")
+    item["evidence"] = json.loads(item.pop("evidence_json", None) or "[]") if "evidence_json" in item else []
     return item
 
 
@@ -1087,10 +1117,12 @@ def save_thread(
     citations: list[dict],
     pending_id: str | None = None,
     status: str | None = None,
+    evidence: list[dict] | None = None,
 ) -> None:
     now = _iso(_now())
     messages_json = json.dumps(messages, ensure_ascii=False)
     citations_json = json.dumps(citations, ensure_ascii=False)
+    evidence_json = json.dumps(evidence or [], ensure_ascii=False)
     with connect(db_path) as connection:
         existing = connection.execute(
             "SELECT created_at FROM agent_threads WHERE thread_id = ?", (thread_id,)
@@ -1098,15 +1130,15 @@ def save_thread(
         if existing:
             connection.execute(
                 "UPDATE agent_threads SET actor = ?, messages_json = ?, citations_json = ?, "
-                "pending_id = ?, status = ?, updated_at = ? WHERE thread_id = ?",
-                (actor, messages_json, citations_json, pending_id, status, now, thread_id),
+                "evidence_json = ?, pending_id = ?, status = ?, updated_at = ? WHERE thread_id = ?",
+                (actor, messages_json, citations_json, evidence_json, pending_id, status, now, thread_id),
             )
         else:
             connection.execute(
                 "INSERT INTO agent_threads "
-                "(thread_id, actor, messages_json, citations_json, pending_id, status, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (thread_id, actor, messages_json, citations_json, pending_id, status, now, now),
+                "(thread_id, actor, messages_json, citations_json, evidence_json, pending_id, status, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (thread_id, actor, messages_json, citations_json, evidence_json, pending_id, status, now, now),
             )
 
 
@@ -1519,3 +1551,95 @@ def contract_review_analytics(db_path: Path) -> dict:
         "reviews": dict(review_row) if review_row else {},
         "contracts_count": int(contracts_row["contracts"]) if contracts_row else 0,
     }
+
+
+# --------------------------------------------------------------------------
+# v1.1 incident copilot runs
+# --------------------------------------------------------------------------
+
+def insert_incident_run(db_path: Path, run: dict) -> None:
+    with connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO incident_runs (id, thread_id, actor, question, service, scenario, status, severity, summary, "
+            "diagnosis_json, evidence_json, tool_trace_json, citations_json, model, input_tokens, output_tokens, "
+            "steps, tool_calls_used, latency_ms, prompt_version, warning, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                run["id"],
+                run.get("thread_id"),
+                run.get("actor") or "system",
+                run.get("question") or "",
+                run.get("service"),
+                run.get("scenario"),
+                run.get("status") or "unknown",
+                run.get("severity"),
+                run.get("summary") or "",
+                json.dumps(run.get("diagnosis") or {}, ensure_ascii=False),
+                json.dumps(run.get("evidence") or [], ensure_ascii=False),
+                json.dumps(run.get("tool_trace") or [], ensure_ascii=False),
+                json.dumps(run.get("citations") or [], ensure_ascii=False),
+                run.get("model"),
+                int(run.get("input_tokens") or 0),
+                int(run.get("output_tokens") or 0),
+                int(run.get("steps") or 0),
+                int(run.get("tool_calls_used") or 0),
+                float(run.get("latency_ms") or 0.0),
+                run.get("prompt_version"),
+                run.get("warning"),
+                run.get("created_at") or _iso(_now()),
+            ),
+        )
+
+
+def _decode_incident_run(row: sqlite3.Row) -> dict:
+    item = dict(row)
+    for key, fallback in (
+        ("diagnosis_json", "{}"),
+        ("evidence_json", "[]"),
+        ("tool_trace_json", "[]"),
+        ("citations_json", "[]"),
+    ):
+        raw = item.pop(key, None)
+        try:
+            parsed = json.loads(raw) if raw else json.loads(fallback)
+        except ValueError:
+            parsed = json.loads(fallback)
+        item[key.replace("_json", "")] = parsed
+    return item
+
+
+def get_incident_run(db_path: Path, run_id: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM incident_runs WHERE id = ?", (str(run_id or ""),)
+        ).fetchone()
+    return _decode_incident_run(row) if row else None
+
+
+def list_incident_runs(
+    db_path: Path, *, limit: int = 20, actor: str | None = None
+) -> list[dict]:
+    clauses: list[str] = []
+    params: list = []
+    if actor:
+        clauses.append("actor = ?")
+        params.append(actor)
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    params.append(max(1, min(int(limit or 20), 200)))
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            f"SELECT * FROM incident_runs {where}ORDER BY created_at DESC, id DESC LIMIT ?",
+            params,
+        ).fetchall()
+    return [_decode_incident_run(row) for row in rows]
+
+
+def get_latest_incident_run_for_thread(db_path: Path, thread_id: str) -> dict | None:
+    if not thread_id:
+        return None
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM incident_runs WHERE thread_id = ? ORDER BY created_at DESC, id DESC LIMIT 1",
+            (str(thread_id),),
+        ).fetchone()
+    return _decode_incident_run(row) if row else None

@@ -121,12 +121,14 @@ def _normalize_ticket_args(args: dict) -> dict:
     return {"title": title, "description": description, "priority": priority}
 
 
-def call_llm_with_tools(settings: Settings, messages: list[dict]) -> dict:
+def call_llm_with_tools(
+    settings: Settings, messages: list[dict], tools: list[dict] | None = None
+) -> dict:
     """One OpenAI-compatible chat completion round with tool definitions."""
     payload: dict[str, Any] = {
         "model": settings.llm_model,
         "messages": messages,
-        "tools": TOOL_SCHEMAS,
+        "tools": tools or TOOL_SCHEMAS,
         "tool_choice": "auto",
         "temperature": 0.1,
     }

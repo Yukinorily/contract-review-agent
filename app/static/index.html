@@ -120,6 +120,20 @@
     .fb-btn:hover { border-color: var(--brand); color: var(--brand); }
     .fb-btn:disabled { opacity: .5; cursor: default; }
     .fb-state { font-size: 11px; color: var(--muted); }
+    .incident-panel { margin-top: 10px; border: 1px solid var(--border); background: var(--soft); border-radius: 10px; padding: 11px 12px; }
+    .incident-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; }
+    .incident-summary { font-size: 13px; margin: 4px 0 8px; line-height: 1.55; }
+    .incident-sub { font-size: 12px; font-weight: 600; margin: 8px 0 4px; color: var(--text); }
+    .incident-hyp { border: 1px solid var(--border); background: var(--panel); border-radius: 8px; padding: 8px 10px; margin-bottom: 6px; }
+    .incident-hyp .hyp-title { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
+    .incident-hyp .hyp-line { font-size: 12px; color: var(--muted); margin-top: 3px; line-height: 1.5; }
+    .incident-actions { margin: 4px 0 0 18px; padding: 0; font-size: 12px; line-height: 1.6; }
+    .incident-actions li { margin-bottom: 3px; }
+    .evidence-list { margin-top: 8px; }
+    .evidence-item { border: 1px solid var(--border); border-radius: 8px; padding: 6px 9px; margin-bottom: 5px; background: var(--panel); }
+    .evidence-item summary { cursor: pointer; font-size: 12px; display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+    .evidence-item .evidence-body { margin-top: 6px; font-size: 12px; color: var(--muted); line-height: 1.5; }
+    .evidence-item pre { margin: 6px 0 0; padding: 8px; background: var(--soft); border-radius: 6px; max-height: 200px; overflow: auto; font-size: 11px; }
     .footnote { font-size: 11px; color: var(--muted); text-align: center; }
     body.logged-out .app { display: none; }
     body.authed .login-screen { display: none; }
@@ -224,7 +238,7 @@
   <div id="loginScreen" class="login-screen">
     <form id="loginForm" class="login-card">
       <h2>企业知识库与合同审核平台</h2>
-      <div class="login-sub">v1.0.0 · 本地账号登录 · RBAC（含法务复核）· 部门/密级文档权限 · 合同审核/修订稿</div>
+      <div class="login-sub">v1.1.0 · 本地账号登录 · RBAC · 部门/密级权限 · 合同审核 · 故障助手 (SRE Copilot)</div>
       <label>用户名<input id="loginUser" autocomplete="username" placeholder="如 alice" /></label>
       <label>密码<input id="loginPass" type="password" autocomplete="current-password" placeholder="演示密码见下方" /></label>
       <button class="btn" type="submit" id="loginBtn">登录</button>
@@ -246,7 +260,7 @@
         <div class="logo">KB</div>
         <div>
           <h1>企业知识库与合同审核平台</h1>
-          <div class="subtitle">Agent + RAG + 合同审核 v1.0.0 · 法务复核角色 · 可执行修订/Word 修订稿 · 独立校验/PII 脱敏/异步任务 · 版本对比/规则统计</div>
+          <div class="subtitle">Agent + RAG + 合同审核 + 故障助手 v1.1.0 · 证据驱动诊断/置信度/证据校验 · 合同修订稿/复核 · 多轮会话 · 日志/成本</div>
         </div>
       </div>
       <div class="header-right">
@@ -313,6 +327,7 @@
               <button class="mode-btn active" data-mode="agent">Agent 助手</button>
               <button class="mode-btn" data-mode="rag">知识库问答</button>
               <button class="mode-btn" data-mode="contract">合同审核</button>
+              <button class="mode-btn" data-mode="incident">故障助手</button>
             </div>
             <label id="streamToggleWrap" class="stream-toggle" style="display:none"><input type="checkbox" id="streamToggle" checked /> 流式回答</label>
             <button id="newThreadBtn" class="btn ghost small">新会话</button>
@@ -364,12 +379,12 @@
         </div>
       </main>
     </div>
-    <div class="footnote">v1.0.0 · 法务复核/审批/管理员可复核 · 修订稿为 Word 原生修订（须法务复核）· 审查接口异步执行 · 仅作初审辅助，不构成法律意见</div>
+    <div class="footnote">v1.1.0 · 合同审核仅作初审辅助不构成法律意见 · 故障助手遥测为模拟数据，诊断辅助人工确认；建单/复核等写操作需审批人确认</div>
   </div>
 
   <script>
     const TOKEN_KEY = "cr_token";
-    const state = { docs: [], busy: false, health: null, mode: "agent", token: localStorage.getItem(TOKEN_KEY) || "", user: null, threadId: newThreadId(), contracts: [], currentContractId: null, contractDetail: null, contractBusy: false, contractDiff: null };
+    const state = { docs: [], busy: false, health: null, mode: "agent", token: localStorage.getItem(TOKEN_KEY) || "", user: null, threadId: newThreadId(), incidentThreadId: newThreadId(), contracts: [], currentContractId: null, contractDetail: null, contractBusy: false, contractDiff: null };
     const STANCE_LABELS = { party_a: "甲方视角", party_b: "乙方视角" };
     const SEVERITY_LABELS = { high: "高风险", medium: "中风险", low: "低风险" };
     const DECISION_LABELS = { pending: "待复核", accepted: "已接受", rejected: "已驳回" };
@@ -441,19 +456,91 @@
       box.innerHTML = "";
       const msg = document.createElement("div");
       msg.className = "msg assistant";
-      msg.innerHTML = `
-        <div class="avatar">AG</div>
-        <div class="bubble">
-          <div class="answer-text">你好，我是企业知识库助手。可以问制度/流程问题（带引用），也可以让我查工单或创建工单——创建前会停下来请你确认，确认后才会写入。未配置 LLM 时会自动降级为知识库问答。</div>
-          <div class="examples">
-            <button class="chip" data-q="年假有几天？怎么申请？">年假有几天？怎么申请？</button>
-            <button class="chip" data-q="VPN 连不上怎么办？">VPN 连不上怎么办？</button>
-            <button class="chip" data-q="帮我查一下工单 INC-1001">查工单 INC-1001</button>
-            <button class="chip" data-q="帮我创建一个工单：VPN 一直连不上，影响远程办公，优先级 P2">创建工单（需确认）</button>
-            <button class="chip" data-q="生产变更需要谁审批？">生产变更需要谁审批？</button>
-          </div>
-        </div>`;
+      if (state.mode === "incident") {
+        msg.innerHTML = `
+          <div class="avatar">SRE</div>
+          <div class="bubble">
+            <div class="answer-text">故障助手（SRE Copilot）：描述服务与现象，我会依次查询健康指标、日志、最近变更与 Runbook，给出带证据编号的根因假设与处置建议；需要建故障工单时会停下来请审批人确认。当前遥测为内置模拟数据，诊断仅作辅助参考。</div>
+            <div class="examples">
+              <button class="chip" data-q="order-service 5xx 错误率突然飙升，帮我排查根因">order-service 5xx 飙升</button>
+              <button class="chip" data-q="payment-service 响应特别慢，还出现超时，帮我看看怎么回事">payment-service 变慢超时</button>
+              <button class="chip" data-q="gateway-api 大量返回 502，帮我定位原因">gateway-api 大量 502</button>
+              <button class="chip" data-q="notification-service 发不出通知了，服务好像一直在重启，帮我排查">notification 反复重启</button>
+              <button class="chip" data-q="report-service 今早有点慢，是不是出故障了？">report-service 是否故障</button>
+              <button class="chip" data-q="排查 order-service 并创建故障工单">排查并创建工单</button>
+            </div>
+          </div>`;
+      } else {
+        msg.innerHTML = `
+          <div class="avatar">AG</div>
+          <div class="bubble">
+            <div class="answer-text">你好，我是企业知识库助手。可以问制度/流程问题（带引用），也可以让我查工单或创建工单——创建前会停下来请你确认，确认后才会写入。未配置 LLM 时会自动降级为知识库问答。</div>
+            <div class="examples">
+              <button class="chip" data-q="年假有几天？怎么申请？">年假有几天？怎么申请？</button>
+              <button class="chip" data-q="VPN 连不上怎么办？">VPN 连不上怎么办？</button>
+              <button class="chip" data-q="帮我查一下工单 INC-1001">查工单 INC-1001</button>
+              <button class="chip" data-q="帮我创建一个工单：VPN 一直连不上，影响远程办公，优先级 P2">创建工单（需确认）</button>
+              <button class="chip" data-q="生产变更需要谁审批？">生产变更需要谁审批？</button>
+            </div>
+          </div>`;
+      }
       box.appendChild(msg);
+    }
+
+    function renderIncidentBlock(payload) {
+      const d = payload.diagnosis;
+      if (!d) return "";
+      const sevMap = { P1: "high", P2: "medium", P3: "low" };
+      const severity = d.severity || payload.severity || "";
+      const sevCls = sevMap[severity] || "brand";
+      const chips = [];
+      if (payload.service || d.affected_service) chips.push(`<span class="badge brand">${escapeHtml(payload.service || d.affected_service)}</span>`);
+      if (severity) chips.push(`<span class="badge ${sevCls}">建议优先级 ${escapeHtml(severity)}</span>`);
+      chips.push(`<span class="badge">${escapeHtml(payload.status || "")}</span>`);
+      const hypotheses = d.hypotheses || [];
+      const actions = d.recommended_actions || [];
+      const missing = d.missing_info || [];
+      const riskLabel = { low: "低", medium: "中", high: "高" };
+      let html = `<div class="incident-panel">
+        <div class="incident-head">${chips.join("")}</div>
+        <div class="incident-summary">${escapeHtml(d.summary || "")}</div>`;
+      html += `<div class="incident-sub">根因假设（${hypotheses.length}）</div>`;
+      if (!hypotheses.length) {
+        html += `<div class="meta">未发现可由当前证据支持的问题根因，请结合下方证据人工判断。</div>`;
+      } else {
+        hypotheses.forEach((h, idx) => {
+          const conf = Math.round(Number(h.confidence || 0) * 100);
+          const ids = (h.evidence_ids || []).map((id) => `<span class="badge brand">${escapeHtml(id)}</span>`).join(" ");
+          html += `<div class="incident-hyp">
+            <div class="hyp-title">${idx + 1}. ${escapeHtml(h.cause || "")} <span class="badge ${conf >= 75 ? "high" : (conf >= 50 ? "medium" : "low")}">置信度 ${conf}%</span> ${ids}</div>
+            ${h.reasoning ? `<div class="hyp-line">依据：${escapeHtml(h.reasoning)}</div>` : ""}
+            ${h.check ? `<div class="hyp-line">下一步验证：${escapeHtml(h.check)}</div>` : ""}
+          </div>`;
+        });
+      }
+      if (actions.length) {
+        html += `<div class="incident-sub">建议处置（仅建议，系统未执行）</div><ol class="incident-actions">`;
+        actions.forEach((a) => {
+          html += `<li>${escapeHtml(a.action || "")} <span class="badge ${a.risk === "high" ? "high" : (a.risk === "medium" ? "medium" : "low")}">风险 ${riskLabel[a.risk] || a.risk || "-"}</span> <span class="badge">${a.requires_approval ? "需人工审批" : "人工执行"}</span>${a.rationale ? `<div class="meta">${escapeHtml(a.rationale)}</div>` : ""}</li>`;
+        });
+        html += `</ol>`;
+      }
+      if (missing.length) {
+        html += `<div class="incident-sub">待补充信息</div><ul class="incident-actions">${missing.map((m) => `<li>${escapeHtml(m)}</li>`).join("")}</ul>`;
+      }
+      html += `</div>`;
+      const evidence = payload.evidence || [];
+      if (evidence.length) {
+        html += `<div class="evidence-list"><div class="incident-sub">证据清单（${evidence.length}）——诊断假设中的编号对应此处</div>`;
+        evidence.forEach((e) => {
+          html += `<details class="evidence-item" data-evidence="${escapeHtml(e.id)}">
+            <summary><span class="badge brand">${escapeHtml(e.id)}</span><span class="badge">${escapeHtml(e.type || "")}</span><b>${escapeHtml(e.title || "")}</b></summary>
+            <div class="evidence-body">${escapeHtml(e.summary || "")}<pre>${escapeHtml(JSON.stringify(e.data || {}, null, 2))}</pre></div>
+          </details>`;
+        });
+        html += `</div>`;
+      }
+      return html;
     }
 
     function renderCitations(citations) {
@@ -518,6 +605,8 @@
         agent_resume_local: "Agent 确认后续（本地模式）",
         agent_resume_fallback: "Agent 确认后续（降级）",
         agent_fallback_rag: "Agent 降级为知识库问答",
+        incident_llm: "故障助手 · 工具排查 + 结构化诊断" + (payload.model ? " · " + payload.model : ""),
+        incident_offline_triage: "故障助手 · 离线规则初筛",
         offline_extractive: "离线片段模式",
         no_documents: "知识库为空",
         no_answer: "未检索到相关内容",
@@ -529,14 +618,17 @@
       const pending = payload.pending_confirmation;
       const pendingHtml = pending ? renderPendingCard(pending) : "";
       const toolsHtml = renderToolTrace(payload.tool_trace);
+      const incidentHtml = renderIncidentBlock(payload);
+      const answerHtml = incidentHtml ? "" : `<div class="answer-text">${formatAnswer(payload.answer, (payload.citations || []).length)}</div>`;
       const topk = payload.top_k ? `<span>top_k = ${payload.top_k}</span>` : "";
       const feedbackHtml = payload.log_id
         ? `<span class="feedback" data-log="${escapeHtml(payload.log_id)}"><button class="fb-btn" data-fb="up">有用</button><button class="fb-btn" data-fb="down">没用</button><span class="fb-state"></span></span>`
         : "";
       msg.innerHTML = `
-        <div class="avatar">${payload.agent ? "AG" : "AI"}</div>
+        <div class="avatar">${payload.incident ? "SRE" : (payload.agent ? "AG" : "AI")}</div>
         <div class="bubble">
-          <div class="answer-text">${formatAnswer(payload.answer, (payload.citations || []).length)}</div>
+          ${answerHtml}
+          ${incidentHtml}
           ${warning}
           ${toolsHtml}
           ${pendingHtml}
@@ -564,15 +656,21 @@
       document.querySelector(".composer").style.display = isContract ? "none" : "flex";
       $("newThreadBtn").style.display = isContract ? "none" : "inline-flex";
       $("streamToggleWrap").style.display = state.mode === "rag" ? "inline-flex" : "none";
-      $("chatTitle").textContent = isContract ? "合同审核" : (state.mode === "agent" ? "Agent 助手" : "知识库问答");
+      $("chatTitle").textContent = isContract
+        ? "合同审核"
+        : (state.mode === "agent" ? "Agent 助手" : (state.mode === "incident" ? "故障助手 · SRE Copilot" : "知识库问答"));
       $("chatDesc").textContent = isContract
         ? "规则库 + LLM 初审 → 逐字引用校验 → 人工复核 → 报告导出（不构成法律意见）"
         : (state.mode === "agent"
           ? "Agent：search_knowledge / get_ticket / create_ticket（写操作需确认） · 检索：BM25 + Qdrant"
-          : "知识库问答：BM25 + Qdrant 混合检索 · 可切换 SSE 流式回答");
+          : (state.mode === "incident"
+            ? "故障助手：健康指标/日志/变更/Runbook 工具 → 结构化诊断（引用证据编号）→ 证据校验 → 建单需审批 → 复盘导出"
+            : "知识库问答：BM25 + Qdrant 混合检索 · 可切换 SSE 流式回答"));
       $("question").placeholder = state.mode === "agent"
         ? "试试：年假有几天？ / 查工单 INC-1001 / 创建一个工单…（Enter 发送）"
-        : "输入知识库问题，例如：生产变更需要谁审批？（Enter 发送，Shift+Enter 换行）";
+        : (state.mode === "incident"
+          ? "描述服务与现象，例如：order-service 5xx 错误率飙升，帮我排查根因（Enter 发送）"
+          : "输入知识库问题，例如：生产变更需要谁审批？（Enter 发送，Shift+Enter 换行）");
     }
 
     // ------------------------------------------------------- contract review
@@ -1095,6 +1193,14 @@
           });
           if (result.thread_id) state.threadId = result.thread_id;
           appendMessage("assistant", result);
+        } else if (state.mode === "incident") {
+          const result = await api("/api/incident/chat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ message: text, thread_id: state.incidentThreadId }),
+          });
+          if (result.thread_id) state.incidentThreadId = result.thread_id;
+          appendMessage("assistant", result);
         } else if ($("streamToggle").checked) {
           await askStream(text);
         } else {
@@ -1347,6 +1453,7 @@
     async function initAppData() {
       renderWelcome();
       state.threadId = newThreadId();
+      state.incidentThreadId = newThreadId();
       state.contracts = [];
       state.currentContractId = null;
       state.contractDetail = null;
@@ -1431,7 +1538,8 @@
       });
       $("newThreadBtn").addEventListener("click", () => {
         if (state.busy) return;
-        state.threadId = newThreadId();
+        if (state.mode === "incident") state.incidentThreadId = newThreadId();
+        else state.threadId = newThreadId();
         renderWelcome();
         $("question").focus();
       });
@@ -1460,8 +1568,12 @@
       document.querySelectorAll(".mode-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
           if (state.busy || state.contractBusy) return;
+          const previous = state.mode;
           state.mode = btn.dataset.mode;
           updateModeUI();
+          if ((state.mode === "incident") !== (previous === "incident")) {
+            renderWelcome();
+          }
           if (state.mode === "contract") {
             loadContracts();
           } else {

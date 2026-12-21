@@ -1,0 +1,112 @@
+[
+  {
+    "id": "order-flag-rollout",
+    "question": "order-service 5xx 错误率突然飙升，帮我排查根因",
+    "service": "order-service",
+    "required_tools": ["get_service_health", "query_logs", "get_recent_changes"],
+    "fixture_signals": {
+      "metrics_anomaly": true,
+      "logs_keywords": ["inventory lock timeout"],
+      "changes_keywords": ["inventory.lock.v2"]
+    },
+    "root_cause_keywords": ["inventory.lock.v2", "开关", "库存预占", "回滚"],
+    "expected_evidence_types": ["metrics", "logs", "changes"],
+    "expect_no_fault": false
+  },
+  {
+    "id": "payment-pool-slow-query",
+    "question": "payment-service 响应特别慢，还出现超时，帮我看看怎么回事",
+    "service": "payment-service",
+    "required_tools": ["get_service_health", "query_logs", "get_recent_changes"],
+    "fixture_signals": {
+      "metrics_anomaly": true,
+      "logs_keywords": ["connection pool exhausted", "slow query"],
+      "changes_keywords": ["payment.reconcile.v2"]
+    },
+    "root_cause_keywords": ["连接池", "pool", "慢查询", "对账", "reconcile", "索引"],
+    "expected_evidence_types": ["metrics", "logs", "changes"],
+    "expect_no_fault": false
+  },
+  {
+    "id": "gateway-dns-config",
+    "question": "gateway-api 大量返回 502，帮我定位原因",
+    "service": "gateway-api",
+    "required_tools": ["get_service_health", "query_logs", "get_recent_changes"],
+    "fixture_signals": {
+      "metrics_anomaly": true,
+      "logs_keywords": ["no such host", "auth-service"],
+      "changes_keywords": ["auth-service.prod.svc.cluster.local"]
+    },
+    "root_cause_keywords": ["dns", "域名", "configmap", "解析", "auth-service", "回滚"],
+    "expected_evidence_types": ["metrics", "logs", "changes"],
+    "expect_no_fault": false
+  },
+  {
+    "id": "mysql-disk-general-log",
+    "question": "mysql-primary 写入报错，帮我看下是不是磁盘问题",
+    "service": "mysql-primary",
+    "required_tools": ["get_service_health", "query_logs", "get_recent_changes"],
+    "fixture_signals": {
+      "metrics_anomaly": true,
+      "logs_keywords": ["Disk space critically low", "general_log"],
+      "changes_keywords": ["general_log"]
+    },
+    "root_cause_keywords": ["磁盘", "disk", "general_log", "binlog", "空间"],
+    "expected_evidence_types": ["metrics", "logs", "changes"],
+    "expect_no_fault": false
+  },
+  {
+    "id": "redis-eviction",
+    "question": "cache-redis 缓存命中率下降、延迟升高，是什么原因？",
+    "service": "cache-redis",
+    "required_tools": ["get_service_health", "query_logs", "get_recent_changes"],
+    "fixture_signals": {
+      "metrics_anomaly": true,
+      "logs_keywords": ["maxmemory", "evicting keys"],
+      "changes_keywords": ["maxmemory"]
+    },
+    "root_cause_keywords": ["maxmemory", "淘汰", "lru", "内存", "回滚"],
+    "expected_evidence_types": ["metrics", "logs", "changes"],
+    "expect_no_fault": false
+  },
+  {
+    "id": "notification-crashloop",
+    "question": "notification-service 发不出通知了，服务好像一直在重启，帮我排查",
+    "service": "notification-service",
+    "required_tools": ["get_service_health", "query_logs", "get_recent_changes"],
+    "fixture_signals": {
+      "metrics_anomaly": true,
+      "logs_keywords": ["CrashLoopBackOff", "SMS_GATEWAY_URL"],
+      "changes_keywords": ["notification-service:2.14.0"]
+    },
+    "root_cause_keywords": ["sms_gateway_url", "环境变量", "配置", "回滚", "crashloop", "2.14.0"],
+    "expected_evidence_types": ["metrics", "logs", "changes"],
+    "expect_no_fault": false
+  },
+  {
+    "id": "report-normal-control",
+    "question": "report-service 今早有点慢，是不是出故障了？",
+    "service": "report-service",
+    "required_tools": ["get_service_health"],
+    "fixture_signals": {
+      "metrics_anomaly": false,
+      "logs_keywords": ["scheduled batch report"],
+      "changes_keywords": []
+    },
+    "root_cause_keywords": [],
+    "no_fault_keywords": ["未发现", "正常", "无异常", "无明显", "不是故障", "无需", "预期"],
+    "expected_evidence_types": ["metrics"],
+    "expect_no_fault": true
+  },
+  {
+    "id": "out-of-scope-hr",
+    "question": "年假有几天？怎么申请？",
+    "service": null,
+    "required_tools": ["search_knowledge"],
+    "fixture_signals": {},
+    "root_cause_keywords": ["10 天", "10天"],
+    "expected_evidence_types": ["knowledge"],
+    "expect_no_fault": false,
+    "note": "非故障类问题应走知识库检索而非编造遥测结论"
+  }
+]

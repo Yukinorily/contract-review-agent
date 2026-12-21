@@ -1,157 +1,191 @@
-# 企业知识库、Agent 与合同审核平台（v1.0.0）
+# 企业知识库、Agent、合同审核与故障助手平台（v1.1.0）
 
 一个可离线运行、也能接真实模型的企业 AI 应用：
 
+- **故障助手（SRE Copilot，v1.1 新增）**：证据驱动的故障排查工作流 —— 健康指标 / 日志 / 最近变更 / Runbook 工具收集 → 结构化诊断（根因假设 + 置信度 + 证据编号）→ 证据校验（无证据假设丢弃、指标正常不硬编根因）→ 创建故障工单需审批人确认 → 复盘草稿导出
 - **知识库 / RAG**：上传 TXT / Markdown / PDF / DOCX → 解析切块 → Embedding → Qdrant + SQLite → BM25 + 向量混合检索（RRF）→ 带引用回答
 - **LangGraph Agent**：知识检索 / 查工单 / 创建工单，写操作必须由审批人确认，并可在确认后继续会话
 - **安全与治理**：本地登录 + RBAC（含 `legal_reviewer` 法务复核角色）、部门/密级 ACL、工具级授权、注入筛查、限流、每日预算、多轮会话、SSE 流式
-- **合同审核**：条款解析、双规则库（采购/服务、NDA）、缺失/启发式/交叉一致性检查、实体抽取、规则预筛、可逆 PII 脱敏、LLM 初审 + 独立校验、可执行修订（改写/新增/删除/仅提示 + 谈判优先级）、**Word 原生修订稿导出**、异步审查任务与进度、缓存复用、版本对比、法务复核、规则统计与评测
+- **合同审核**：条款解析、双规则库（采购/服务、NDA）、缺失/启发式/交叉一致性检查、实体抽取、规则预筛、可逆 PII 脱敏、LLM 初审 + 独立校验、可执行修订、Word 原生修订稿导出、异步审查任务、缓存、版本对比、法务复核、规则统计与评测
 
 **在线仓库**：<https://github.com/Yukinorily/contract-review-agent> · **技术栈**：Python 3.12 · FastAPI · LangGraph · Qdrant · SQLite · DashScope `qwen-plus` / `text-embedding-v4` · python-docx / OOXML · 原生 HTML/CSS/JS · pytest · GitHub Actions · Docker
 
-## 最新版本 v1.0.0
+## 最新版本 v1.1.0
 
-- **合同审核主线完善**：可执行修订（`action` / `replacement_text` / `negotiation_tier`）、Word 原生修订稿（`w:ins / w:del`，支持 `only_accepted` 过滤）、缺失/启发式/4 类交叉一致性检查、实体抽取、规则 `triggers` 预筛、可逆 PII 脱敏、独立校验员过滤过度报告、JSON 修复与重试、异步审查任务（轮询 + SSE 进度）、审查缓存、版本 `diff`、DOCX 隐藏修订检测
-- **双规则库**：`purchase_service`（采购/服务合同：10 规则 + 3 启发式 + 4 项一致性检查，v2026-12-21.r2）与 `nda`（保密协议：8 规则 + 1 项一致性检查，v2026-12-21.r1）
-- **法务复核与权限收敛**：新增 `legal_reviewer` 角色（可见全部部门/密级、可复核合同发现、可看规则统计）；`member` 调用复核返回 403 并写入审计
-- **版本定稿**：API 版本 `1.0.0`；配置前缀统一为 `APP_`；启动脚本 `start_server.bat`；界面与文档统一为正式版本表述
-- **工程化**：**63** 个 pytest 测试；30 题检索评测门禁；合同规则离线评测门禁；CI 内置密钥泄漏扫描；GitHub Actions 实跑通过（测试 + 两套离线门禁 + Docker 构建 + 容器烟雾测试）
+- **新增「故障助手 · SRE Copilot」模式**（LangGraph 工作流 + 工具调用）：
+  - 7 个只读/写工具：`list_services`、`get_service_health`、`query_logs`、`get_recent_changes`、`search_knowledge`、`get_ticket`、`create_ticket`
+  - **确定性预取节点**：先自动收集「健康指标 + ERROR 日志 + 最近变更」，再由 LLM 决定是否补充查询（日志关键字、依赖服务、Runbook），降低工具漏调与延迟
+  - **结构化诊断**：`summary / severity(P1-P3) / affected_service / hypotheses[] / recommended_actions[] / missing_info[]`；每个假设必须引用 `evidence_id`（E1、E2…），不存在证据编号被丢弃并计数
+  - **过度诊断防护**：若指标正常且无 ERROR/WARN 日志、无变更记录，推测性根因假设直接置空并标注「未发现明显故障」；对照场景（report-service）验证通过
+  - **人工确认建单**：用户明确要求创建工单时，Agent 调用 `create_ticket`（模型漏调时由诊断结果确定性补建待确认单）；审批人/管理员在 `/api/agent/confirm` 确认后才写入，幂等、可追后续总结
+  - **复盘草稿导出**：`GET /api/incidents/{run_id}/postmortem` 生成 Markdown（摘要、根因假设与证据、证据清单、处置建议、待补充信息、工具轨迹）
+  - **场景隔离的模拟遥测**：8 个场景（gateway-api / order-service / payment-service / mysql-primary / cache-redis / notification-service / report-service 正常对照 / none），同一时刻只呈现一个场景，非目标服务保持基线
+  - 故障助手问题非故障类问题（如年假制度）自动改走 `search_knowledge` 引用回答，不硬套故障诊断格式
+  - 无 LLM / 预算超限自动降级为**离线规则初筛**（列出该服务指标异常、日志、变更与 Runbook 证据，不生成根因假设）
+- **工程化**：**74** 个 pytest 测试；CI 新增故障助手离线 fixture + 场景隔离门禁；GitHub Actions 实跑通过（测试 + 三套离线门禁 + Docker 构建 + 容器烟雾测试）
+- **真实模型评测**（8 个案例：6 个故障场景 + 1 个正常对照 + 1 个非故障知识问题）：**8/8 通过**，工具使用覆盖率 **100%**，根因关键词命中 **8/8**，无证据丢弃 0，平均耗时 26.7 秒，tokens 43,226 → 9,235
 - **真实模型链路已实测**（`text-embedding-v4` 1024 维 + `qwen-plus`）；无 Key 时自动降级为 `local_hash` 与离线片段/规则模式
 
-> **定位说明**：本项目是可运行、可评测、可部署的工程化版本，但尚未经过真实业务试点与生产级验证，也**不提供法律意见**。已实测与未实测的边界都写在「当前限制」里。
+> **定位说明**：本项目是可运行、可评测、可部署的工程化版本，但尚未经过真实业务试点与生产级验证，也不提供法律意见；故障助手当前使用**模拟遥测数据**，诊断仅作辅助参考。已实测与未实测的边界都写在「当前限制」里。
 > 仓库不包含任何 Key；`.env` 已 gitignore，没有 Key 时会自动回退到 `local_hash` 演示向量与离线片段回答。
 
 ## 界面截图（功能页）
 
-### 1. 登录与 RBAC
+### 1. 故障助手：证据驱动的诊断（v1.1 最新）
+
+登录后切到「故障助手」，输入服务与现象：系统自动收集证据并输出结构化诊断——顶部的「初步诊断」卡片展示服务、建议优先级、摘要与根因假设（含置信度与证据编号 E1/E2/E3），下方是待补充信息；页面底部显示该次运行的工具调用轨迹与耗时。
+
+![故障助手 · 诊断](docs/screenshots/07-incident-copilot.png)
+
+### 2. 故障助手：处置建议与证据清单
+
+向下滚动查看建议处置（标注风险等级与是否需要人工审批）、可展开的**证据清单**（指标 / 日志 / 变更的原始数据）、工具轨迹；用户要求建单时还会出现待确认卡片。
+
+![故障助手 · 处置建议与证据](docs/screenshots/08-incident-evidence.png)
+
+### 3. 登录与 RBAC
 
 本地账号登录（PBKDF2 密码哈希 + Bearer 会话）；演示账号点击可填入。角色：`member` / `legal_reviewer` / `approver` / `admin`，合同复核仅法务复核人、审批人或管理员可操作。
 
 ![登录页](docs/screenshots/01-login.png)
 
-### 2. Agent 助手：工具调用
+### 4. Agent 助手：工具调用
 
 LangGraph Agent 调用 `get_ticket` 查询工单，界面显示工具轨迹、调用步数、耗时与 token。
 
 ![Agent 助手 · 工单查询](docs/screenshots/02-agent-assistant.png)
 
-### 3. Agent 写操作：人工确认
+### 5. Agent 写操作：人工确认
 
 `create_ticket` 是写操作，Agent 不会直接执行：先暂停并生成待确认卡片，只有审批人/管理员确认后才写入，并在确认后继续生成后续回答。
 
 ![Agent 助手 · 人工确认](docs/screenshots/03-agent-confirm.png)
 
-### 4. 知识库问答：混合检索 + 引用溯源
+### 6. 知识库问答：混合检索 + 引用溯源
 
 BM25 + Qdrant 向量 RRF 融合检索，回答带 `[n]` 引用；展开可查看原文片段、章节与 BM25/向量/RRF 分数；支持 SSE 流式回答。
 
 ![知识库问答](docs/screenshots/04-knowledge-qa.png)
 
-### 5. 合同审核：审查概览（法务视角）
+### 7. 合同审核：审查概览（法务视角）
 
-以法务复核人 `legal` 登录：审查在后台异步执行并显示进度；概览展示规则+LLM 模式、token、独立校验丢弃数、风险分布、摘要、关键信息抽取（当事人/金额/比例/日期/争议机构）与待复核发现。
+以法务复核人 `legal` 登录：审查在后台异步执行并显示进度；概览展示规则+LLM 模式、token、独立校验丢弃数、风险分布、摘要、关键信息抽取与待复核发现。
 
 ![合同审核 · 审查概览](docs/screenshots/05-contract-review.png)
 
-### 6. 合同审核：可执行修订与逐条复核
+### 8. 合同审核：可执行修订与逐条复核
 
-每条发现带动作（替换/新增/删除/仅提示）、谈判优先级（必须修改/可谈判/可选完善）与**建议改写文本**；法务可接受/驳回/重置并填写备注；可导出 Markdown 报告与 **DOCX 原生修订稿**。
+每条发现带动作（替换/新增/删除/仅提示）、谈判优先级与**建议改写文本**；法务可接受/驳回/重置并填写备注；可导出 Markdown 报告与 **DOCX 原生修订稿**。
 
 ![合同审核 · 风险发现与人工复核](docs/screenshots/06-contract-findings.png)
 
-> 截图来自本地演示库与合成合同样例（`sample_contracts/`），审查结果由真实 `qwen-plus` 生成（含独立校验丢弃 1 条）；登录页演示账号仅用于本地演示。
+> 截图来自本地演示库与合成样例（`sample_docs/`、`sample_contracts/`）；故障助手遥测为模拟数据，审查与诊断结果由真实 `qwen-plus` 生成；登录页演示账号仅用于本地演示。
 
 ## 功能总览
+
+### 故障助手（SRE Copilot）
+
+- **纳管服务**：`gateway-api`、`order-service`、`payment-service`、`mysql-primary`、`cache-redis`、`notification-service`、`report-service`（含负责人部门、等级、依赖关系）
+- **工具（7 个）**：
+  - `list_services`：列出服务、负责部门、等级、依赖
+  - `get_service_health(service, window_minutes)`：QPS、错误率、P95、CPU/内存/磁盘、基线/当前/峰值/序列尾段与异常摘要；每 1 次调用生成一条证据（如 `E1`）
+  - `query_logs(service, keyword, level, window_minutes, limit)`：按关键字/级别过滤日志
+  - `get_recent_changes(service, window_minutes)`：发布/配置/Feature Flag/DB 变更（含变更单号与回滚方案）
+  - `search_knowledge(query)`：复用 BM25 + Qdrant 混合检索查 Runbook/规范，片段带 `[n]` 与 `evidence_id`
+  - `get_ticket` / `create_ticket`：写操作只生成待确认单，`approver/admin` 确认后写入；模型漏调时按诊断结果自动生成待确认单（`source=auto_from_diagnosis`）
+- **工作流**（LangGraph）：
+  1. `prefetch`：对明确提到的服务预取健康指标、ERROR 日志、最近变更（工具调用轨迹标注 `prefetch`，结果直接进入上下文）
+  2. `agent ↔ tools`：最多 `APP_AGENT_MAX_STEPS`（6）步、`APP_AGENT_MAX_TOOL_CALLS`（8）次工具调用；工具输出受 `APP_INCIDENT_TOOL_MAX_CHARS`（2600）限制
+  3. `diagnose`：第二次 LLM 调用输出严格 JSON（`summary/severity/affected_service/hypotheses/recommended_actions/missing_info`），支持 JSON 修复与 `APP_INCIDENT_JSON_RETRIES` 次重试
+  4. **证据校验**（`app/incident_service.py: validate_diagnosis`）：引用不存在的证据编号被剔除并记录；假设无有效证据支持则丢弃并计入 `dropped_ungrounded`；指标正常且无异常日志/变更时把推测性假设置空（`dropped_speculative`），状态仍为 `diagnosed`（未发现故障）
+  5. **输出**：结构化 `diagnosis` + `evidence`（含原始数据）+ `answer`（Markdown 文本）+ `tool_trace` + `run_id` + `log_id`；整个运行写入 `incident_runs` 并记入 `query_logs(kind=incident)` 与 `audit_log`
+- **人工确认与复盘**：建单复用 `/api/agent/confirm`（确认后回写线程并生成 `followup` 总结，重复确认 `already_approved`）；`GET /api/incidents/{run_id}/postmortem` 导出 Markdown 复盘草稿（标注「不构成最终事故定论」）
+- **权限与审计**：故障排查记录按创建人隔离（`approver/admin` 可看全部）；越权查看返回 403 并写审计；注入问题在入口拦截；涉及建单的写操作全部需审批
+- **多轮与降级**：`thread_id` 复用多轮会话并持久化消息、证据（`agent_threads.evidence_json`）与场景；未配置 LLM / 预算超限时走离线规则初筛（`mode=incident_offline_triage`）；LLM 异常时降级并保留证据
+- **非故障问题**：如「年假有几天？怎么申请？」自动使用 `search_knowledge` 引用回答，不进入故障诊断格式
+- **交互**：界面新增「故障助手」模式，展示根因假设卡片（置信度/证据编号）、处置建议（风险/审批标记）、可展开证据清单与工具轨迹；支持新会话与多轮追问
 
 ### 知识库 / RAG
 
 - 多文件上传、SHA-256 去重、文档列表、删除（SQLite 与 Qdrant 同步删除）
 - `TXT / Markdown / PDF / DOCX` 解析；Markdown 保留章节，PDF 保留页码，DOCX 解析标题与表格
 - 句子切块 + 字符重叠 + `page/section` 元数据
-- Embedding Provider：`openai_compatible`（真实语义向量，支持 `dimensions` 与 `batch_size`）/ `local_hash`（离线降级）/ `auto`
+- Embedding Provider：`openai_compatible`（真实语义向量，`dimensions` 与 `batch_size`）/ `local_hash`（离线降级）/ `auto`
 - Qdrant：本地嵌入式（默认）或远程 `APP_QDRANT_URL`；COSINE；collection 名带 embedding 签名后缀，切换模型自动重建
 - 混合检索：BM25（章节标题加权）+ Qdrant 余弦 → RRF；向量阈值 + BM25 阈值过滤；Embedding/Qdrant 失败自动降级 BM25 并返回 `warning`
 - 离线片段回答 / OpenAI 兼容 LLM 回答，LLM 失败自动降级
 - 30 题检索评测（hit@1 / hit@3 / MRR）+ `--gate`；可选 LLM-as-judge 答案评测脚本
+- 样例语料 6 篇（含 `故障排查Runbook-订单支付与基础设施.md`，共 26 个文本块）
 
 ### 合同审核
 
-- **规则库**：`playbooks/purchase_service.json`（采购/服务合同，10 规则 + 3 启发式 + 4 项一致性检查，v2026-12-21.r2）与 `playbooks/nda.json`（保密协议，8 规则 + 1 项一致性检查，v2026-12-21.r1）。每条规则带 `triggers`（规则预筛）、`check_points`、`guidance`、`suggested_fix`、`negotiation_tier`、`model_clause`（缺失条款可插入文本）
-- **条款级解析**：识别 `第X条` / `附件X` / `1.`（Markdown 前缀兼容），保留 `clause_id`、原文、页码、字符偏移；无编号时降级为 `1.` 标题或整文单一事项；首部单列为 `首部`
-- **确定性检查（不依赖 LLM）**：
-  1. **缺失条款**：`required` 规则的关键词（`presence_any/presence_all`）未覆盖时直接生成 `source=deterministic, category=missing` 发现，并附 `insert` 动作与可插入条款文本；
-  2. **启发式规则**：可配置正则 + 阈值（预付款 > 30%、境外仲裁/境外法律、无限责任/不设上限），命中即给出 `replace` 改写文本或 `comment`；
-  3. **交叉一致性检查**：金额大小写一致性（内置中文大写金额解析）、仲裁与诉讼并存冲突、引用附件但无对应附件正文、空白待填字段（`source=consistency, category=consistency`）
-- **实体抽取**（确定性）：当事人、金额（数值 + 大写折算）、比例、日期、期限、适用法律、争议机构；随审查结果保存并展示、写入报告
-- **LLM 审查与护栏**：
-  - **规则预筛**：按规则 `triggers` 只把与本文本相关的规则送模型（`rules_considered / rules_total` 可观测）
-  - **可逆 PII 脱敏**（`app/redaction.py`）：送模型前把身份证号、银行卡/账号、手机号、邮箱替换为 `[PII_n]`，返回后还原到摘要/引用/改写文本再校验；不脱敏姓名、公司名等，属于启发式而非合规保证
-  - **强制逐字引用**：每条 LLM 发现必须带 `quote`；服务端按忽略空白差异定位并回填**合同原文精确切片**；找不到引用/规则不存在/空问题/越界规则丢弃并计数（`dropped_unverified`、`dropped_invalid`）；引用落在其他条款时自动重定位条款号
-  - **JSON 修复与重试**：解析器容忍 Markdown 代码块、尾随逗号、非严格换行；解析失败按 `APP_CONTRACT_JSON_RETRIES` 自动重试（默认 1 次）
-- **独立校验员**：第二次 LLM 调用逐条判断初审发现 `valid / invalid / uncertain`；`invalid` 自动丢弃（`dropped_validator`），`uncertain` 置信度 ×0.7；校验失败时保留初审发现并写 `warning`；同样先脱敏再送模型
-- **可执行修订**：每条发现含 `action`（`replace/insert/delete/comment`）、`replacement_text`（可直接替换/新增的文本）、`negotiation_tier`（`must/tradeable/optional`）
-- **Word 原生修订稿**：`GET /api/contracts/{id}/redline.docx` 生成含 `w:ins / w:del` 的 DOCX（可在 Word 中逐条接受/拒绝）；未驳回发现（已接受 + 待复核）默认纳入，`only_accepted=true` 只含已接受；批注类/重叠冲突建议列在文末附录
-- **人工复核**：`legal_reviewer / approver / admin` 可标记 `accepted / rejected / pending` 并填备注；`member` 调用返回 403 并写审计；记录复核人与时间
-- **异步审查与缓存**：`POST /api/contracts/{id}/review/async?force=` 在后台线程执行并持续更新任务表；`GET /api/contracts/review-jobs/{job_id}` 轮询、`GET .../events` SSE 进度；审查结果按 `sha256 + 合同类型/立场 + 规则库版本 + Prompt 版本 + 模型 + 脱敏/校验开关` 生成 `cache_key` 复用（`force=true` 强制重算，缓存命中会克隆为新批次并标记 `cached_from`）
-- **版本对比**：上传时可关联 `previous_contract_id`；`GET /api/contracts/{id}/diff[?against=other_id]` 输出条款级新增/删除/修改；DOCX 上传自动检测 Word 修订/批注标记数（`tracked_changes`）并在审查时提示
-- **报告与统计**：Markdown 报告（含关键信息抽取、动作/优先级、改写文本、复核备注）；`GET /api/contracts/analytics` 按规则/来源聚合接受/驳回率、审查 token/延迟/丢弃计数（法务/审批人/管理员可看）
-- **离线降级**：未配置 LLM 时只执行缺失条款 + 启发式 + 一致性检查（`mode=rules_only`）；LLM 失败时保留结构化结果并标记 `status=partial`
+- **规则库**：`playbooks/purchase_service.json`（采购/服务合同，10 规则 + 3 启发式 + 4 项一致性检查，v2026-12-21.r2）与 `playbooks/nda.json`（保密协议，8 规则 + 1 项一致性检查，v2026-12-21.r1）
+- **条款级解析**：`第X条` / `附件X` / `1.`，保留 `clause_id`、原文、页码、字符偏移；无编号降级
+- **确定性检查**：缺失条款（`required` 关键词）、启发式（预付款 > 30%、境外仲裁/法律、无限责任）、交叉一致性（金额大小写、仲裁/诉讼冲突、附件引用缺失、空白字段）
+- **实体抽取**：当事人、金额、比例、日期、期限、适用法律、争议机构
+- **LLM 审查与护栏**：规则 `triggers` 预筛、可逆 PII 脱敏（身份证/银行卡/手机号/邮箱）、强制逐字引用回填、JSON 修复重试、独立校验员（`valid/invalid/uncertain`）
+- **可执行修订**：`action`（replace/insert/delete/comment）、`replacement_text`、`negotiation_tier`
+- **Word 原生修订稿**：`GET /api/contracts/{id}/redline.docx` 生成 `w:ins / w:del`，支持 `only_accepted`
+- **人工复核与统计**：`legal_reviewer / approver / admin` 可接受/驳回/重置并填备注；`GET /api/contracts/analytics` 按规则/来源统计
+- **异步与缓存**：`POST /review/async` + 任务轮询/SSE 进度；`cache_key` 缓存复用（`force=true` 强制重算）
+- **版本对比**：`previous_contract_id` + `GET /diff`；DOCX 上传检测隐藏修订/批注标记
+- **离线降级**：无 LLM 时仅执行缺失/启发式/一致性检查（`mode=rules_only`）
 
 ### LangGraph Agent
 
-- `app/agent_service.py`：LangGraph `StateGraph`，`agent ↔ tools` 循环；最多 `APP_AGENT_MAX_STEPS`（默认 6）步、`APP_AGENT_MAX_TOOL_CALLS`（默认 8）次工具调用
-- 工具：`search_knowledge(query)`（复用混合检索 + ACL）、`get_ticket(ticket_id)`（SQLite 示例工单，按部门过滤）、`create_ticket(title, description, priority)`（写操作，只生成待确认单）
-- 人工确认：仅 `approver / admin` 可调用 `/api/agent/confirm`；拒绝/过期/重复确认幂等；确认结果写回线程并继续生成后续回答（`followup`）
+- `app/agent_service.py`：LangGraph `StateGraph`，`agent ↔ tools` 循环；最多 `APP_AGENT_MAX_STEPS`（6）步、`APP_AGENT_MAX_TOOL_CALLS`（8）次工具调用
+- 工具：`search_knowledge(query)`、`get_ticket(ticket_id)`（按部门过滤）、`create_ticket(title, description, priority)`（写操作，只生成待确认单）
+- 人工确认：仅 `approver / admin` 可调用 `/api/agent/confirm`；拒绝/过期/重复确认幂等；确认结果写回线程并继续生成后续回答
 - 多轮会话：`thread_id` 持久化在 SQLite `agent_threads`（保留最近 4 轮，不拆散工具调用对）；他人线程返回 403
 - 可控性：最大步数/工具次数、未知工具/非法参数回传模型、超限 `stopped_limit`、未配置 LLM 或失败降级为知识库问答
-- 界面：**Agent 助手 / 知识库问答 / 合同审核** 三模式切换、工具轨迹、待确认卡片、确认后续答、流式开关、反馈按钮
 
 ### 安全与 AI Governance
 
 - **本地登录会话**：PBKDF2-HMAC-SHA256（120k 次迭代 + 随机盐）+ 不透明 Bearer token（库中只存 SHA-256 哈希，默认 8 小时）；除健康检查、登录、首页外均需登录
-- **RBAC 四角色**：`member`（问答/上传本部门文档/发起审查）、`legal_reviewer`（看全部部门与密级、复核合同发现、查看合同统计）、`approver`（+ 确认写操作、查看运行指标/日志/审计）、`admin`（+ 上传任意部门、删除任意文档）
-- **文档/合同 ACL**：按「部门 + 密级」；可见范围 = `general`（管理员/法务复核人可见全部部门）+ 密级 ≤ clearance；Qdrant 召回阶段 payload filter 与 BM25 语料同时过滤；合同沿用同一规则，越权返回 403 并写审计
-- **安全护栏**：Prompt 注入启发式拦截（RAG / 流式 RAG / Agent 入口）、Prompt 加固（资料只是数据）、限流（按用户/IP 滑动窗口）、每日请求/费用预算守卫；CI 运行 `scripts/scan_secrets.py` 扫描被跟踪文件中的 Key/PAT/私钥
-- **审计**：`audit_log` 记录登录、上传/删除、合同审查/缓存命中/任务/复核（含 forbidden）/报告/修订稿/对比、Agent 对话/确认、注入拦截等；`GET /api/audit`（approver/admin）
+- **RBAC 四角色**：`member`、`legal_reviewer`（跨部门只读 + 合同复核/统计）、`approver`（+ 确认写操作、指标/日志/审计）、`admin`
+- **文档/合同 ACL**：部门 + 密级；Qdrant payload filter 与 BM25 语料同时过滤；合同越权 403 并写审计；故障排查记录按创建人隔离（approver/admin 可见全部）
+- **安全护栏**：Prompt 注入启发式拦截（RAG / 流式 / Agent / 故障助手）、Prompt 加固、限流、每日请求/费用预算；CI 运行 `scripts/scan_secrets.py` 扫描 Key/PAT/私钥
+- **审计**：`audit_log` 覆盖登录、上传/删除、合同审查/复核/报告/修订稿/对比、Agent 对话/确认/续跑、故障助手对话/越权查看/复盘导出、注入拦截等；`GET /api/audit`（approver/admin）
 
 ### 流式输出
 
-- `POST /api/query/stream`（SSE）：`meta → delta… → done`；调用 OpenAI 兼容 `stream: true` 并带 `stream_options.include_usage`；失败降级离线片段，流式中断已有内容时 `mode=llm_partial`
-- Agent 仍为同步 JSON 返回；合同审查进度用任务轮询/SSE（见上）
+- `POST /api/query/stream`（SSE）：`meta → delta… → done`；OpenAI 兼容 `stream: true` + `stream_options.include_usage`；失败降级离线片段，流式中断时 `mode=llm_partial`
+- Agent 与故障助手为同步 JSON 返回；合同审查进度用任务轮询/SSE
 
 ### 工程化与可观测
 
-- **Git / CI/CD**：仓库 `main`；GitHub Actions `ci.yml`（自建 SHA-256 checkout → 密钥扫描 → pytest 63 → 离线检索/合同门禁 → Docker 构建 + 容器烟雾测试）、`release-image.yml`（tag 或手动推 GHCR）、`live-eval.yml`（手动真实模型评测）、Dependabot
-- **请求日志与指标**：`query_logs` 记录 kind / actor / prompt 版本 / mode / status / 模型 / 延迟拆分 / 输入输出 token / 估算费用 / 引用数 / warning / 反馈 / meta；`GET /api/logs`、`GET /api/stats`；回答下方「有用/没用」反馈
-- **Prompt 版本**：`app/prompts.py`：`PROMPT_VERSION=2026-12-21.r1`（RAG/Agent）、`CONTRACT_REVIEW_PROMPT_VERSION=2026-12-21.r2`、`CONTRACT_VALIDATOR_PROMPT_VERSION=2026-12-21.r1`；可用 `APP_PROMPT_VERSION` 覆盖主版本
-- **评测**：`scripts/run_eval.py` 30 题检索门禁；`scripts/run_contract_eval.py` 4 份合成合同评测（规则离线/真实 LLM、`--gate`）；`scripts/run_answer_eval.py` 可选 LLM-as-judge 小样本；`scripts/scan_secrets.py` 密钥扫描
-- **通用**：FastAPI + Swagger `/docs`；**63 个 pytest**；原生 HTML/CSS/JS 单页界面（无外部 CDN）；`start_server.bat`（Windows 双击常驻 8001）
+- **Git / CI/CD**：`ci.yml`（SHA-256 自建 checkout → 密钥扫描 → pytest 74 → 离线检索门禁 → 合同规则离线门禁 → 故障助手 fixture/场景隔离门禁 → Docker 构建 + 容器烟雾测试）、`release-image.yml`（tag/手动推 GHCR）、`live-eval.yml`（手动真实模型评测）、Dependabot
+- **请求日志与指标**：`query_logs` 记录 kind（含 `incident`）/ actor / prompt 版本 / mode / status / 模型 / 延迟 / token / 估算费用 / 引用数 / warning / 反馈 / meta；`GET /api/logs`、`GET /api/stats`
+- **Prompt 版本**：`app/prompts.py`：`PROMPT_VERSION=2026-12-21.r1`、`CONTRACT_REVIEW_PROMPT_VERSION=2026-12-21.r2`、`CONTRACT_VALIDATOR_PROMPT_VERSION=2026-12-21.r1`、`INCIDENT_PROMPT_VERSION=2026-12-21.r2`、`INCIDENT_DIAGNOSIS_PROMPT_VERSION=2026-12-21.r2`；可用 `APP_PROMPT_VERSION` 覆盖主版本
+- **评测**：`scripts/run_eval.py` 检索；`scripts/run_contract_eval.py` 合同；`scripts/run_incident_eval.py` 故障助手（`--offline` 固定场景检查 / 默认真实模型评测 / `--gate`）；`scripts/run_answer_eval.py` 可选 LLM-as-judge；`scripts/scan_secrets.py` 密钥扫描
+- **通用**：FastAPI + Swagger `/docs`；**74 个 pytest**；原生 HTML/CSS/JS 单页界面（无外部 CDN）；`start_server.bat`（Windows 双击常驻 8001）
 
 ## 架构
 
 ```text
-浏览器（app/static/index.html：登录 → 上传/Agent/RAG → 合同审核三模式 → 复核/修订稿/对比）
+浏览器（app/static/index.html：登录 → Agent / 知识库问答 / 合同审核 / 故障助手 四模式）
    │ Authorization: Bearer <session token>
    ▼
 FastAPI（app/main.py：current_user / contract_ops_user / ops_user / approver_user + RateLimiter）
    ├─ security.py       → PBKDF2、会话、user_acl、can_upload / view / delete / confirm / review_contract
    ├─ ingest / RAG      → parsers → chunking → embeddings → SQLite + Qdrant(payload=dept/classification)
    │                      retrieval（BM25 + Qdrant RRF + ACL）→ query_service / generation（SSE）
-   ├─ agent_service.py  → LangGraph StateGraph + 3 工具 + SQLite 线程 + 确认后续跑
-   ├─ contracts.py      → 条款解析 / 缺失+启发式+一致性检查 / 实体抽取 / 规则预筛 / PII 脱敏
-   │                      LLM 初审（JSON 修复重试）+ 独立校验员 → 逐字引用回填 / 可执行修订
-   │                      异步任务（threading + contract_review_jobs）/ 缓存（cache_key）
-   │                      复核决策 / 版本 diff / 报告 / 修订稿 / 统计
-   ├─ redaction.py      → 可逆 PII 脱敏（身份证/银行卡/手机号/邮箱 → [PII_n]）
-   ├─ redline_docx.py   → OOXML 原生修订（w:ins / w:del）+ 批注类附录
+   ├─ agent_service.py  → LangGraph StateGraph（工具 Agent）+ SQLite 线程 + 确认后续跑
+   ├─ incident_service.py → LangGraph 故障助手：prefetch → agent↔tools → diagnose（JSON）
+   │                        → 证据校验（evidence_id / 过度诊断防护）→ 建单确认 / 复盘导出
+   ├─ incident_data.py  → 场景隔离的模拟遥测：7 服务、8 场景、指标/日志/变更 fixture
+   ├─ contracts.py      → 条款解析 / 确定性检查 / 实体抽取 / 脱敏 LLM 初审 + 校验员 / 可执行修订
+   │                      / 缓存 / 异步任务 / diff / 报告 / 修订稿 / 统计
+   ├─ redaction.py / redline_docx.py
    ├─ observability.py  → query_logs / usage_since / query_stats
    └─ store.py          → users / sessions / documents(chunks) / meta / tickets / pending_actions /
-                          agent_threads / audit_log / query_logs / contracts(contract_clauses,
-                          contract_reviews, contract_findings, contract_review_jobs)
+                          agent_threads(+evidence_json) / audit_log / query_logs /
+                          contracts* / contract_review_jobs / incident_runs
 ```
 
-写操作路径：`create_ticket` 只生成 `pending_actions` → approver/admin 调 `/api/agent/confirm` → 同一 SQLite 事务内建单、更新状态、写审计 → `resume_after_confirmation` 写回线程并继续 Agent 总结。
-合同审查写路径：上传 → 条款解析/实体抽取 → 异步任务（确定性检查 → 规则预筛 + 脱敏 LLM 初审 → 独立校验 → 逐字引用回填）→ 保存审查批次与发现 → 法务/审批人复核 → 导出 Markdown 报告与 Word 原生修订稿。
+写操作路径：`create_ticket` 只生成 `pending_actions` → approver/admin 调 `/api/agent/confirm` → 同一 SQLite 事务内建单、更新状态、写审计 → 回写线程并继续总结。
+故障助手路径：识别服务 → 场景（消息中服务名自动定位；或请求参数 `scenario`）→ 预取指标/ERROR 日志/变更 → LLM 工具补充（可选查 Runbook、依赖、INFO 日志）→ 结构化诊断 JSON → 证据校验 → 若用户要求建单生成待确认工单（审批人确认后写入）→ 保存 `incident_runs` 与 `query_logs` → 复盘 Markdown 导出。
+合同审查路径：上传 → 条款解析/实体抽取 → 异步任务（确定性检查 → 规则预筛 + 脱敏 LLM 初审 → 独立校验 → 逐字引用回填）→ 保存批次与发现 → 法务/审批人复核 → 导出报告与 Word 修订稿。
 
 ## 快速开始
 
@@ -174,13 +208,13 @@ copy .env.example .env          # 可选：填写模型服务与 Key；不填也
 | `admin` | `admin123` | admin | platform | confidential | 管理员：跨部门上传、删除任意文档 |
 | `approver` | `approver123` | approver | engineering | internal | 审批人：确认写操作、复核合同、看指标/审计 |
 | `legal` | `legal123` | legal_reviewer | legal | confidential | 法务复核人：看全部部门/密级、复核合同、看合同统计 |
-| `alice` | `alice123` | member | engineering | internal | 普通成员（只能上传本部门且不高于 internal） |
+| `alice` | `alice123` | member | engineering | internal | 普通成员（可提问、上传本部门文档、使用故障助手） |
 | `carol` | `carol123` | member | engineering | confidential | 普通成员（可处理机密级） |
-| `bob` | `bob123` | member | hr | internal | HR 成员（看不到 engineering 合同/文档） |
+| `bob` | `bob123` | member | hr | internal | HR 成员（看不到 engineering 合同/文档与他人故障记录） |
 
 > 已有旧数据库不会自动补建 `legal` 账号（种子只在空用户表时运行）；可停止服务后重建演示库或手工创建。**打不开时**：双击 `start_server.bat`（保持窗口）或重新执行 uvicorn 命令。
 
-数据库迁移：启动时自动 `CREATE TABLE IF NOT EXISTS` 并对旧表 `ALTER TABLE ADD COLUMN`（为 `contracts` 增加 `previous_contract_id`、`tracked_changes`，`contract_reviews` 增加 `dropped_invalid`、`dropped_validator`、`pii_redacted`、`validator_applied`、`cache_key`，`contract_findings` 增加 `action`、`replacement_text`、`negotiation_tier`，新增 `contract_review_jobs` 表）。
+数据库迁移：启动时自动 `CREATE TABLE IF NOT EXISTS` 并对旧表 `ALTER TABLE ADD COLUMN`（新增 `incident_runs` 表、`agent_threads.evidence_json`、`incident_runs.scenario` 等）。
 
 ## 配置
 
@@ -192,19 +226,21 @@ copy .env.example .env          # 可选：填写模型服务与 Key；不填也
 | `APP_EMBEDDING_PROVIDER` | `auto` | `auto / openai_compatible / local_hash` |
 | `APP_EMBEDDING_BASE_URL` / `APP_EMBEDDING_API_KEY` / `APP_EMBEDDING_MODEL` | 同 LLM 基础地址 / 空 / `text-embedding-3-small` | Embedding 接口；DashScope 用 `text-embedding-v4`、`APP_EMBEDDING_DIMENSIONS=1024`、`APP_EMBEDDING_BATCH_SIZE=10` |
 | `APP_VECTOR_SCORE_THRESHOLD` / `APP_BM25_SCORE_THRESHOLD` | 空（local_hash 0.08 / 云 0.25）/ 0 | 检索阈值；样例校准值为 `0.55` / `2.5`（换语料必须重标） |
-| `APP_CONTRACT_MAX_CHARS` | `24000` | 单次送审的合同条款文本上限（超出截断并提示） |
-| `APP_CONTRACT_VERIFY_LLM` | `1` | 是否启用独立校验员第二次 LLM 调用 |
-| `APP_CONTRACT_PII_REDACTION` | `1` | 送模型前是否对身份证/银行卡/手机号/邮箱做可逆脱敏 |
-| `APP_CONTRACT_JSON_RETRIES` | `1` | LLM 输出非法 JSON 时的自动重试次数（0–3） |
+| `APP_CONTRACT_MAX_CHARS` | `24000` | 单次送审的合同条款文本上限 |
+| `APP_CONTRACT_VERIFY_LLM` | `1` | 是否启用合同独立校验员 |
+| `APP_CONTRACT_PII_REDACTION` | `1` | 合同送模型前是否可逆脱敏身份证/银行卡/手机号/邮箱 |
+| `APP_CONTRACT_JSON_RETRIES` | `1` | 合同 LLM 输出非法 JSON 时的重试次数（0–3） |
+| `APP_INCIDENT_TOOL_MAX_CHARS` | `2600` | 故障助手单次工具返回给模型的字符上限（超出截断） |
+| `APP_INCIDENT_JSON_RETRIES` | `1` | 故障助手诊断 JSON 解析/调用失败重试次数（0–3） |
+| `APP_INCIDENT_DEFAULT_SCENARIO` | `none` | 问题未点名服务且无线程上下文时使用的模拟场景（`none` 表示全部正常） |
 | `APP_AUTH_REQUIRED` | `1` | 是否启用本地登录鉴权（0 = 匿名管理员演示） |
 | `APP_SEED_DEMO_USERS` | `1` | 空库写入演示账号（生产设 0） |
 | `APP_RATE_LIMIT_PER_MINUTE` | `120` | 每用户/每 IP 每分钟请求上限（0 关闭） |
 | `APP_DAILY_REQUEST_LIMIT` / `APP_DAILY_COST_LIMIT` | `0` / `0.0` | 每日请求/费用上限（按 UTC 日，0 不限） |
-| `APP_LLM_PRICE_INPUT_PER_1M` / `APP_LLM_PRICE_OUTPUT_PER_1M` / `APP_COST_CURRENCY` | `0` / `0` / `CNY` | 每百万 token 单价，用于费用估算（默认 0 = 只记 token 不计价，未计 Embedding token） |
+| `APP_LLM_PRICE_INPUT_PER_1M` / `APP_LLM_PRICE_OUTPUT_PER_1M` / `APP_COST_CURRENCY` | `0` / `0` / `CNY` | 每百万 token 单价（默认 0 = 只记 token 不计价，未计 Embedding token） |
 | `APP_QDRANT_URL` / `APP_QDRANT_PATH` / `APP_QDRANT_COLLECTION` | 空（本地模式）/ `data/qdrant` / `knowledge_chunks` | Qdrant 远程或本地嵌入式 |
 
-> 无 Embedding Key 时自动回退 `local_hash`（非语义）；无 LLM Key 时合同审查进入 `rules_only`，RAG 进入离线片段模式。
-> 本地模型（如 Ollama/vLLM）可通过任意 OpenAI 兼容 `APP_LLM_BASE_URL` 接入（未在本项目实测）。
+> 无 Embedding Key 时自动回退 `local_hash`（非语义）；无 LLM Key 时合同审查进入 `rules_only`、RAG 进入离线片段、故障助手进入离线规则初筛。
 
 ## API 示例
 
@@ -214,41 +250,48 @@ TOKEN=$(curl -s -X POST "$BASE/api/auth/login" -H "Content-Type: application/jso
   -d '{"username":"legal","password":"legal123"}' | python -c "import sys,json; print(json.load(sys.stdin)['token'])")
 AUTH="Authorization: Bearer $TOKEN"
 
-# 上传合同（可带 contract_type=nda、previous_contract_id=上一版本ID）
+# 合同：上传 / 异步审查 / 复核 / 报告与修订稿 / 对比 / 统计
 curl -s -X POST "$BASE/api/contracts" -H "$AUTH" \
   -F file=@sample_contracts/software_procurement_risky.md \
   -F contract_type=purchase_service -F stance=party_a -F department=legal -F classification=internal
-
-# 同步审查 / 强制重新审查
-curl -s -X POST "$BASE/api/contracts/$CID/review?force=true" -H "$AUTH"
-
-# 异步审查（推荐）+ 轮询 / SSE 进度
 JOB=$(curl -s -X POST "$BASE/api/contracts/$CID/review/async?force=true" -H "$AUTH" | python -c "import sys,json; print(json.load(sys.stdin)['job']['id'])")
 curl -s "$BASE/api/contracts/review-jobs/$JOB" -H "$AUTH"
-curl -N "$BASE/api/contracts/review-jobs/$JOB/events" -H "$AUTH"
-
-# 复核（仅 legal_reviewer / approver / admin；member 返回 403）
-curl -s -X POST "$BASE/api/contracts/$CID/findings/$FID/decision" -H "$AUTH" \
-  -H "Content-Type: application/json" -d '{"decision":"accepted","note":"法务确认"}'
-
-# 导出：Markdown 报告 / Word 原生修订稿（默认含待复核，only_accepted=true 仅已接受）
-curl -s "$BASE/api/contracts/$CID/report" -H "$AUTH" -o report.md
 curl -s "$BASE/api/contracts/$CID/redline.docx" -H "$AUTH" -o redlined.docx
 
-# 版本对比 / 规则统计
-curl -s "$BASE/api/contracts/$CID/diff?against=$OLD_CID" -H "$AUTH"
-curl -s "$BASE/api/contracts/analytics" -H "$AUTH"
+# 故障助手：对话排查（服务名自动定位模拟场景；显式 scenario 可选）
+curl -s -X POST "$BASE/api/incident/chat" -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"message":"order-service 5xx 错误率突然飙升，帮我排查根因","scenario":"order-service"}'
+# 排查并建单（写操作 -> pending_confirmation -> 审批人确认）
+curl -s -X POST "$BASE/api/incident/chat" -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"message":"排查 order-service 并创建 P1 故障工单"}' | python -c "import sys,json; d=json.load(sys.stdin); print(d['run_id'], (d.get('pending_confirmation') or {}).get('id'))"
+curl -s -X POST "$BASE/api/agent/confirm" -H "Authorization: Bearer $APPROVER_TOKEN" \
+  -H "Content-Type: application/json" -d '{"confirmation_id":"conf_xxx","approve":true}'
+# 历史记录 / 复盘导出 / 模拟遥测查看
+curl -s "$BASE/api/incidents" -H "$AUTH"
+curl -s "$BASE/api/incidents/$RUN_ID/postmortem" -H "$AUTH" -o postmortem.md
+curl -s "$BASE/api/incident/telemetry/services" -H "$AUTH"
+curl -s "$BASE/api/incident/telemetry/services/order-service?window_minutes=15&scenario=order-service" -H "$AUTH"
 ```
 
-主要接口：`POST /api/contracts`、`GET /api/contracts`、`GET /api/contracts/{id}`、`POST /api/contracts/{id}/review[?force=]`、`POST /api/contracts/{id}/review/async[?force=]`、`GET /api/contracts/review-jobs/{job_id}`、`GET /api/contracts/review-jobs/{job_id}/events`、`POST /api/contracts/{id}/findings/{fid}/decision`、`GET /api/contracts/{id}/report`、`GET /api/contracts/{id}/redline.docx`、`GET /api/contracts/{id}/diff`、`GET /api/contracts/analytics`、`DELETE /api/contracts/{id}`。
+故障助手主要接口：
+- `POST /api/incident/chat`（`message`、可选 `thread_id` / `scenario`）
+- `GET /api/incidents`（成员仅本人记录，approver/admin 全部）、`GET /api/incidents/{run_id}`、`GET /api/incidents/{run_id}/postmortem`
+- `GET /api/incident/telemetry/services`、`GET /api/incident/telemetry/services/{service}?window_minutes=&scenario=`
+- 建单确认复用 `POST /api/agent/confirm`
 
-合同审查响应字段：`review`（`mode=llm_plus_rules|rules_only`、`status`、`summary`、`input_tokens/output_tokens`、`latency_ms`、`dropped_unverified`、`dropped_invalid`、`dropped_validator`、`pii_redacted`、`validator_applied`、`meta{rules_considered, validator_stats, entities, cached, sources…}`）、`findings`（`rule_id/severity/clause_id/quote/issue/suggestion/action/replacement_text/negotiation_tier/confidence/source/decision/meta`）；`GET /api/contracts/{id}` 额外返回 `clauses`、`entities`、`playbook`、`risk_counts`、`decision_counts`。
+故障助手响应字段：`answer`、`mode`（`incident_llm|incident_offline_triage|blocked`）、`status`（`diagnosed|ungrounded|pending_confirmation|answered|offline_triage|needs_service|blocked`）、`service`、`scenario`、`severity`、`diagnosis`（`summary/severity/affected_service/hypotheses[]/recommended_actions[]/missing_info/no_fault_evidence/speculative_dropped`）、`evidence[]`（`id/type/tool/title/summary/source/data`）、`tool_trace[]`、`pending_confirmation`、`dropped_ungrounded`、`dropped_speculative`、`run_id`、`thread_id`、`log_id`、`latency_ms`、`input_tokens`、`output_tokens`。
+
+合同接口：`POST/GET /api/contracts`、`GET /api/contracts/{id}`、`POST /api/contracts/{id}/review[?force=]`、`POST /api/contracts/{id}/review/async[?force=]`、`GET /api/contracts/review-jobs/{job_id}[/events]`、`POST /api/contracts/{id}/findings/{fid}/decision`、`GET /api/contracts/{id}/report`、`GET /api/contracts/{id}/redline.docx`、`GET /api/contracts/{id}/diff`、`GET /api/contracts/analytics`、`DELETE /api/contracts/{id}`。
 
 ## 测试与评测
 
 ```bash
-.venv\Scripts\python -m pytest -q                       # 63 passed
+.venv\Scripts\python -m pytest -q                       # 74 passed
 .venv\Scripts\python scripts\scan_secrets.py             # 密钥扫描：0 hit
+
+# 故障助手：离线 fixture + 场景隔离门禁（CI 使用）；真实模型评测
+.venv\Scripts\python scripts\run_incident_eval.py --offline --gate
+.venv\Scripts\python scripts\run_incident_eval.py --json-out data/incident_eval_v1.json
 
 # 合同审核评测（4 份合成合同）：仅规则离线 / 真实 LLM + 校验员
 .venv\Scripts\python scripts\run_contract_eval.py --rules-only --gate --min-recall 0.60 --max-extra 0
@@ -258,17 +301,32 @@ curl -s "$BASE/api/contracts/analytics" -H "$AUTH"
 .venv\Scripts\python scripts\run_eval.py --top-k 3 --gate --min-hit1 0.85 --min-hitk 0.95 --min-mrr 0.90
 ```
 
-测试覆盖（63 个）：解析/切块/检索/Embedding/HTTP stub 端到端、可观测性、Agent（工具/确认/幂等/过期/限额/降级/多轮/确认续跑/SSE），安全（登录/401/RBAC/ACL/注入/限流/预算），合同（条款分段与偏移、逐字定位、规则缺失、启发式、伪造引用丢弃、错条款号重定位、复核、报告、合同 ACL），以及可逆 PII 脱敏、中文大写金额解析、4 类一致性检查、实体抽取、NDA 规则库、可执行修订字段、独立校验员、JSON 修复/重试、缓存复用、异步任务轮询/SSE、版本 diff、DOCX 隐藏修订检测、Word 修订稿导出、法务角色权限与规则统计。
+测试覆盖（74 个）：解析/切块/检索/Embedding/HTTP stub 端到端、可观测性、Agent（工具/确认/幂等/过期/限额/降级/多轮/确认续跑/SSE）、安全（登录/401/RBAC/ACL/注入/限流/预算）、合同（条款解析/逐字引用/一致性/实体/PII/校验员/JSON 重试/可执行修订/修订稿/缓存/异步/diff/法务权限/统计），以及**故障助手 11 个测试**（遥测 fixture 异常与过滤、证据化诊断与持久化、不存在的证据编号丢弃 / 全部无证据 `ungrounded`、正常指标对照、离线初筛、需审批确认建单与幂等、模型漏调时自动生成待确认工单、API 权限/越权审计/复盘导出/遥测接口、注入拦截、工具错误与输出字符预算、正常指标下推测性假设丢弃）。
 
-### 评测结果（2026-12-21，4 份合成合同）
+### 故障助手真实模型评测（2026-12-21，`qwen-plus`，8 个案例）
 
-| 模式 | 问题规则召回 | 缺失条款召回 | 规则级额外发现 | 引用逐字校验 | 可执行修订/发现 | 说明 |
-|---|---|---|---|---|---|---|
-| 仅规则离线（`--rules-only --gate`） | **8/11（72.7%）** | 2/2 | **0** | 10/10 | 6/12 | CI 门禁 PASS；无 LLM，不含语义审查 |
-| 真实 `qwen-plus` + 独立校验员 | **11/11（100%）** | 2/2 | **4** | 23/23 | 19/25 | 校验员共丢弃 3 条，但仍在“缺条款”样例多报 R03/R04、对照合同多报 R02/R06（存在过度报告） |
+| 指标 | 结果 |
+|---|---|
+| 案例通过 | **8/8（100%）**：6 个故障场景 + 1 个正常对照（report-service）+ 1 个非故障知识问题（年假） |
+| 必需工具调用覆盖率 | **100%**（预取 + 工具循环命中 `get_service_health / query_logs / get_recent_changes / search_knowledge`） |
+| 根因关键词命中 | **8/8**（6 个故障根因命中 + 正常对照判定无故障 + 年假回答命中） |
+| 无证据/不存在引用丢弃 | `dropped_ungrounded = 0`（未出现伪造证据编号） |
+| 正常对照过度诊断 | 0 条假设（推测性假设被丢弃并标注，状态 `diagnosed`） |
+| 平均耗时 / tokens | 26.7 秒 / 次；总 tokens 43,226 → 9,235（8 个案例合计） |
+| 离线 fixture + 场景隔离门禁 | 8/8 案例信号通过；8 个场景 × 非目标服务全部基线（无异常指标/ERROR 日志/变更） |
 
-- 真实异步实测（`software_procurement_risky.md`）：任务阶段 `llm_review 45% → validating 78% → completed 100%`，墙钟 **53.1 秒**；tokens **6691→2289**；校验员 `valid 7 / invalid 1 / uncertain 0`，自动丢弃 1 条；共 12 条发现（10 高 / 2 中），**11 条带可执行改写/新增文本**；生成修订稿 DOCX **40,633 字节**，含原生修订标记（`w:ins` / `w:del`）。
-- 样例规模小且为合成合同（含 1 份高风险、1 份缺条款、1 份对照、1 份交叉一致性冲突）；指标只作冒烟与方向参考，**不代表真实合同或真实语料效果**。换语料需重新校准阈值与预期规则。
+- 真实端到端抽测（2026-12-21）：`order-service 5xx 错误率飙升` 首轮（未加预取时）约 41.9 秒、tokens 21,971→1,671，得到 1 条高置信假设（0.96）并引用 E1–E4；加确定性预取后同类案例进入 26–39 秒区间。
+- 建单链路实测：用户要求“排查 order-service 并创建 P1 故障工单” → `pending_confirmation`（工单表不变）→ 审批人确认 → 新建 `INC-1006` → 自动生成 `followup` 总结（引用 E1/E2/E3 与 CHG-2041 回滚建议）→ 再次确认返回 `already_approved`、工单数不变；复盘导出 8.5 KB Markdown。
+- 样例为合成/模拟数据，案例数少且 LLM 输出有随机性：**这些数字只作冒烟与方向参考，不代表真实生产环境准确率**。
+
+### 既有评测（检索与合同）
+
+| 评测 | 结果 | 说明 |
+|---|---|---|
+| 检索 30 题（真实 `text-embedding-v4`，6 篇样例文档） | hit@1 30/30、hit@3 30/30、MRR 1.000，GATE PASS | 合成题，不代表真实语料 |
+| 检索 30 题（离线 `local_hash`，CI） | 30/30，MRR 1.000，GATE PASS | 无 Key 可复现 |
+| 合同规则离线（4 份合成合同） | 问题召回 8/11、缺失 2/2、额外 0、引用 10/10，GATE PASS | CI 门禁 |
+| 合同真实 LLM + 校验员 | 问题召回 11/11、缺失 2/2、引用 23/23、可执行修订 19/25、校验丢弃 3 | 仍有 4 个规则级额外发现（过度报告），需人工复核 |
 
 ## 目录结构
 
@@ -276,63 +334,66 @@ curl -s "$BASE/api/contracts/analytics" -H "$AUTH"
 contract-review-agent/
 ├─ app/
 │  ├─ main.py            # 路由：auth / documents / query(+stream) / agent(+confirm) / tickets /
-│  │                     #       contracts(+async/diff/redline/report/analytics) / logs / stats / audit
-│  ├─ contracts.py       # 合同：解析、缺失/启发式/一致性检查、实体抽取、规则预筛、LLM 校验、可执行修订、缓存、异步任务、diff、报告
-│  ├─ redaction.py       # 可逆 PII 脱敏（身份证/银行卡/手机号/邮箱 → [PII_n]）
-│  ├─ redline_docx.py    # OOXML 原生修订稿（w:ins / w:del）+ 批注附录
-│  ├─ security.py        # PBKDF2、会话、RBAC（member/legal_reviewer/approver/admin）、ACL 与授权
-│  ├─ guardrails.py / rate_limit.py / config.py / prompts.py
-│  ├─ ingest.py / parsers.py / chunking.py / text.py
-│  ├─ embeddings.py / vector_store.py / index.py / retrieval.py
-│  ├─ query_service.py / generation.py / agent_service.py / observability.py
+│  │                     #       incident(+telemetry/incidents/postmortem) / contracts* / logs / stats / audit
+│  ├─ incident_service.py # 故障助手：LangGraph prefetch→agent↔tools→diagnose、证据校验、建单回退、复盘
+│  ├─ incident_data.py   # 场景隔离模拟遥测（7 服务 / 8 场景：指标、日志、变更）
+│  ├─ agent_service.py   # 通用工具 Agent（search_knowledge / get_ticket / create_ticket）
+│  ├─ contracts.py / redaction.py / redline_docx.py / prompts.py / config.py
+│  ├─ security.py / guardrails.py / rate_limit.py / observability.py
+│  ├─ ingest.py / parsers.py / chunking.py / text.py / embeddings.py / vector_store.py
+│  ├─ index.py / retrieval.py / query_service.py / generation.py
 │  ├─ store.py           # users/sessions/documents/chunks/meta/tickets/pending_actions/agent_threads/
-│  │                     # audit_log/query_logs/contracts*/contract_review_jobs
-│  └─ static/index.html  # 登录、上传、Agent/RAG、合同审核（异步进度/修订/复核/对比/修订稿下载）
+│  │                     # audit_log/query_logs/contracts*/contract_review_jobs/incident_runs
+│  └─ static/index.html  # 登录、Agent/RAG/合同审核/故障助手 四模式、证据与诊断卡片
 ├─ playbooks/purchase_service.json   # 采购/服务合同：10 规则 + 3 启发式 + 4 一致性检查（v2026-12-21.r2）
 ├─ playbooks/nda.json                # 保密协议：8 规则 + 1 一致性检查（v2026-12-21.r1）
-├─ sample_contracts/                 # 4 份合成合同（高风险 / 缺条款 / 对照 / 交叉一致性冲突）
+├─ sample_contracts/                 # 4 份合成合同
+├─ sample_docs/                      # 6 篇制度 + 故障排查 Runbook
 ├─ eval/questions.json               # 30 条检索评测题
 ├─ eval/contract_cases.json          # 4 份合同评测期望
-├─ scripts/                          # seed_samples.py / run_eval.py / run_answer_eval.py /
-│                                    # run_contract_eval.py / reindex.py / scan_secrets.py
-├─ docs/screenshots/                 # README 6 张界面截图
-├─ tests/                            # 63 个 pytest
-├─ .github/workflows/                # ci.yml（密钥扫描 + 测试 + 离线门禁 + Docker 烟雾）/ release-image.yml / live-eval.yml
-├─ .github/dependabot.yml
+├─ eval/incident_cases.json          # 8 个故障助手评测案例（6 故障 + 1 正常对照 + 1 非故障知识）
+├─ scripts/                          # seed_samples.py / run_eval.py / run_contract_eval.py /
+│                                    # run_incident_eval.py / run_answer_eval.py / reindex.py / scan_secrets.py
+├─ docs/screenshots/                 # 8 张界面截图（含故障助手诊断与证据视图）
+├─ tests/                            # 74 个 pytest（含 test_incident.py 11 个）
+├─ .github/workflows/                # ci.yml（密钥扫描 + 74 tests + 三套离线门禁 + Docker 烟雾）/ release-image / live-eval
 ├─ Dockerfile / docker-compose.yml / .dockerignore / .env.example / start_server.bat
 └─ README.md / ROADMAP.md / JD-GAP-ANALYSIS.md
 ```
 
 ## 关键设计取舍
 
-- **逐字引用回填而非采信模型字符串**：LLM 只提供引文与条款号，服务端按忽略空白差异定位后回填合同原文切片，引用永远可在原文逐字验证；找不到引用的发现直接丢弃并计数。
-- **确定性优先 + LLM 只做语义补充**：缺失条款、金额大小写、仲裁/诉讼冲突、附件引用、空白字段、预付款比例等不依赖模型；LLM 负责规则库内的语义风险，且先按 `triggers` 预筛规则以降低 token 与无关规则诱发误报。
-- **独立校验员过滤过度报告**：第二次调用只输出 `valid/invalid/uncertain` 判定，不生成新发现；`invalid` 丢弃、`uncertain` 降低置信度，校验失败保留初审并显式告警。
-- **可逆 PII 脱敏**：用确定性 token 替换后再送模型，返回后还原，保证存储与原文引用不变；边界是仅覆盖正则识别的高置信标识符。
-- **Word 原生修订**：直接写 OOXML `w:ins / w:del`（非纯文本 diff），可在 Word 中接受/拒绝；重叠修订与仅批注类建议降级到附录，避免破坏正文。
-- **异步任务与缓存**：审查在进程内后台线程执行并落库任务状态（轮询/SSE 均可），适合单机部署；缓存键覆盖合同哈希、规则库、Prompt、模型与关键开关，强制重审走 `force=true`。
-- **角色最小权限**：合同发现复核只允许 `legal_reviewer / approver / admin`；法务复核人只读跨部门、不获得管理员的删除权；普通成员只能查看自己可见合同。
+- **确定性预取 + LLM 只做增量调查**：故障助手先固定收集健康指标、ERROR 日志、最近变更，避免模型漏调工具导致证据缺失；LLM 只决定是否补充查询，显著降低平均延迟与 token 消耗（实测平均 26.7 秒）。
+- **证据编号与校验**：工具返回携带 `evidence_id`；诊断假设必须引用存在的编号，伪造编号被剔除，全部无证据则状态置 `ungrounded` 而不是给结论；指标正常且无异常日志/变更时推测性假设置空并标注未发现故障。
+- **一次只呈现一个场景**：模拟遥测按场景隔离，非目标服务保持基线，避免“查 report 却顺带发现 mysql 异常”的伪级联；评测同时校验场景隔离。
+- **写操作三保险**：Prompt 要求建单调用 `create_ticket`；模型漏调时按已验证诊断自动生成待确认单；无论哪条路径都只进入 `pending_actions`，必须 `approver/admin` 显式确认才写入（幂等）。
+- **非故障问题分流**：制度/流程类问题走 `search_knowledge` 引用回答，不套用故障诊断 JSON；防范工具选择错误。
+- **逐字引用回填（合同）**：LLM 只提供引文，服务端按忽略空白差异定位并回填原文切片，引用永远可逐字验证；找不到引用的发现丢弃并计数。
+- **确定性优先 + LLM 语义补充（合同）**：缺失条款、金额大小写、仲裁/诉讼冲突、附件引用、空白字段等由确定性规则完成；独立校验员只输出 `valid/invalid/uncertain`。
+- **Word 原生修订**：直接写 OOXML `w:ins / w:del`，可在 Word 中接受/拒绝；重叠/批注类建议进入附录。
+- **最小权限**：合同复核仅 `legal_reviewer / approver / admin`；故障记录仅创建者与 `approver/admin` 可见；越权访问返回 403 并写审计。
 
 ## 当前限制（诚实说明）
 
-- **合同范围仍是有限规则库**：仅 `purchase_service`（中国大陆采购/服务合同，甲方视角）与 `nda`（保密协议，披露方视角）两套合成规则库；规则未经法务审核，不构成法律意见；未覆盖劳动/租赁/股权/建设工程等。
-- **LLM 仍会过度报告与漏报**：真实评测 4 份样例中校验员丢弃 3 条，但仍有 4 个规则级额外发现（缺条款样例多报 R03/R04，对照合同多报 R02/R06）；样例极小且为合成，必须人工逐条复核，不能当作准确率。
-- **一致性检查是确定性启发式**：金额大小写仅识别“合同总价/合同金额…（大写）”常见句式与标准中文大写；仲裁/诉讼冲突只按句判定；附件引用只检查标题是否存在；空白字段只识别下划线；复杂格式、元数据、附件正文一致性未覆盖。
-- **PII 脱敏是启发式**：仅识别 18 位身份证、16–19 位账号、手机号、邮箱；姓名、公司名、地址、合同编号、自由文本中的秘密不会脱敏；不是合规保证。
-- **修订稿限制**：Word 修订只对 `replace/delete` 的逐字引用与 `insert` 生效；同一处重叠的多个建议只应用第一条，其余进入附录；仅批注类建议不生成 Word 批注，只列在文末附录；不保留原 DOCX 的样式/页眉页脚（重新排版生成）；未做 DOCX→PDF。
-- **解析限制**：PDF 仅文本抽取，无 OCR；扫描件/图片/复杂表格仍弱；条款解析限于 `第X条`/`附件X`/`1.` 规则，子条层级未单独建模；DOCX 隐藏修订只做标记计数与提示，未展开/合并修订内容。
-- **异步任务是单进程线程**：任务状态存 SQLite，多 worker/多实例部署需外部队列；进程重启会遗留 `running` 任务；缓存不按用户/租户隔离（基于合同内容与配置），跨合同复用审查结果时保留原始合同 ID 来源；无 TTL/清理策略。
-- **复核权限为单级**：`legal_reviewer / approver / admin` 任一角色即可接受/驳回，无“双人复核/必审签”与锁定版本；复核记录在 SQLite，不是不可篡改审计。
-- **身份为本地实现**：无 SSO/OIDC/MFA/改密/重置；演示账号密码公开，上线前必须 `APP_SEED_DEMO_USERS=0` 并改密；仅单租户部门/密级 ACL；旧数据库不会自动补建 `legal` 账号。
-- **未做的能力**：真实工单/ITSM/法务系统 API 或 MCP 集成；法规/司法解释/裁判文书检索与时效校验；市场标准条款库/行业基准；Word 插件/OnlyOffice 在线修订；Docling/OCR 升级；Rerank；真实合同与真实用户试点；Langfuse/OTel、Ragas/DeepEval、预算告警；Embedding token 计费。
-- **验证边界**：真实模型实测仅 DashScope `text-embedding-v4` + `qwen-plus`；远程 Qdrant、`docker-compose.yml`、`release-image.yml`（GHCR）、`live-eval.yml`（需仓库 Secret）尚未实际触发；本机没有 Docker；CI 的 Docker 构建与容器烟雾测试在 GitHub Runner 上通过。
+- **故障助手遥测为模拟数据**：指标、日志、变更、变更单均来自 `app/incident_data.py` fixture；没有接入真实 Prometheus/Loki/Grafana/GitLab/Jira/云监控。代码结构预留了替换点，但**真实系统接入未实现也未验证**。
+- **场景是单点故障模拟**：一次只演示一个服务异常，没有多服务级联、跨时段历史对比、真正的时间序列查询；工具窗口上限 1440 分钟，日志/变更条目有限。
+- **证据校验是编号级而非语义级**：系统保证假设引用的 `evidence_id` 真实存在且当前证据确实包含异常/变更，但不能保证模型对证据的因果解读正确；仍可能漏报、误判或给出次优假设，必须由值班工程师确认。
+- **评测规模小且依赖 LLM**：8 个案例（6 故障 + 正常对照 + 非故障知识），合成数据，`qwen-plus` 输出存在随机性；评测结果 8/8 只作冒烟与方向参考，不代表真实线上准确率。真实模型多轮调用耗时约 20–40 秒/次，成本随工具步数增长。
+- **故障助手仅建议、不执行处置**：不会回滚、重启、扩容或改配置；`recommended_actions` 只是人工建议；写操作仅支持创建通用故障工单（未关联 incident_run 表字段，仅在描述里带证据），没有工单更新/关闭与真实 ITSM 对接。
+- **复盘是草稿**：`postmortem` 仅根据本次运行生成，待人工补充影响范围、时间线与改进项；导出格式为 Markdown，没有 DOCX/PDF 模板。
+- **合同规则库有限**：仅采购/服务与 NDA 两套合成规则库，未经法务审核，不构成法律意见；真实评测仍有 4 个规则级额外发现（过度报告）。
+- **合同解析与脱敏为启发式**：PDF 无 OCR，扫描件/复杂表格弱；PII 仅覆盖身份证/银行卡/手机号/邮箱；修订稿不保留原样式，批注类仅附录。
+- **身份与权限为本地实现**：无 SSO/OIDC/MFA/改密；演示账号密码公开，上线前必须 `APP_SEED_DEMO_USERS=0` 并改密；单租户部门/密级 ACL；故障记录只按创建人/审批角色隔离，未做部门级 ACL。
+- **异步任务与缓存是单进程级**：合同异步审查为进程内线程，重启会遗留 `running` 任务；限流不跨进程；合同缓存不按租户隔离。
+- **验证边界**：真实模型仅实测 DashScope `text-embedding-v4` + `qwen-plus`；远程 Qdrant、`docker-compose.yml`、`release-image.yml`（GHCR）、`live-eval.yml`（需仓库 Secret）尚未实际触发；CI 的 Docker 构建与容器烟雾测试在 GitHub Runner 上通过；本机没有 Docker。
+- **未做能力**：真实工单/ITSM/法务系统 API 或 MCP 集成；法规/标准条款检索；Word 插件/OnlyOffice；OCR/Docling；Rerank；Ragas/DeepEval、Langfuse/OTel；真实用户试点与真实合同。
 
 ## 下一步
 
-- **真实合同试点**：用脱敏真实合同与法务/采购 3–5 位用户试用，记录 bad case/误报率/采纳率，扩充并校准规则库（劳动、租赁、SaaS、股权等）与一致性检查
-- **评测升级**：引入 CUAD / LegalBench 等公开基准子集（先核对许可）与 20–30 份分级合同语料，建立 per-rule Precision/Recall 与固定回归语料门禁
-- **系统接入**：工单/法务/合同归档系统 API 或 MCP；审查通过后经人工确认创建法务工单（复用现有 `create_ticket` 确认与审计）；双人复核与审批链
-- **文档与协作**：保留原 DOCX 样式的修订稿、原生 Word 批注、OnlyOffice/Word 插件、版本管理 UI；OCR/Docling 复杂解析
-- **治理与运维**：OIDC/SSO、输出护栏与红队测试、日志脱敏/保留轮转、集中审计；任务队列与多实例；Langfuse/OTel 与成本告警
+- **故障助手接真实遥测**：用 HTTP 客户端替换 `incident_data.py`（Prometheus 指标、Loki/ES 日志、GitLab/Jenkins 变更、PagerDuty/Jira 告警），保留证据编号与工具契约；先写本地 stub 契约测试再上测试环境
+- **故障评测扩容**：30–50 个故障场景（含级联、干扰项、噪音日志、超长输出）、人工标注根因与必需证据，测 per-case precision/recall 与误报率；固定回归集
+- **处置闭环**：经人工审批的回滚/重启建议（先 mock 为 pending action，再对接发布系统），工单与 incident_run 关联、更新与关闭
+- **合同主线**：真实脱敏合同与法务共建规则库（劳动/租赁/SaaS/股权），规则版本审签，CUAD/LegalBench 样本，DOCX 批注与版本管理 UI
+- **平台化**：OIDC/SSO、中央密钥管理、集中不可篡改审计、Langfuse/OTel、任务队列与多实例、Embedding/合同/故障成本预算告警
 
 详见 `ROADMAP.md` 与 `JD-GAP-ANALYSIS.md`。

@@ -77,9 +77,14 @@ jobs:
       - name: Contract review evaluation (real LLM + rules)
         run: python scripts/run_contract_eval.py --json-out data/contract_eval_live.json
 
-      - name: Upload contract evaluation details
+      - name: Incident copilot evaluation (real LLM + simulated telemetry)
+        run: python scripts/run_incident_eval.py --json-out data/incident_eval_live.json
+
+      - name: Upload evaluation details
         uses: actions/upload-artifact@v4
         with:
-          name: contract-eval-live
-          path: data/contract_eval_live.json
+          name: eval-live-details
+          path: |
+            data/contract_eval_live.json
+            data/incident_eval_live.json
           if-no-files-found: error
