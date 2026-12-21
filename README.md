@@ -146,6 +146,92 @@ python -m venv .venv
 
 进入页面后可在右上切换 **Agent 助手 / 知识库问答 / 合同审核**。合同审核里默认立场为甲方视角、合同类型为采购/服务合同；仓库自带合成样例 `sample_contracts/software_procurement_risky.md`，上传后可点击「开始审查」体验（真实 LLM 约 40 秒）。**合成样例已有一份审查结果保存在本地演示库**（`bob` 作为 HR 看不到，`alice/approver/admin` 可访问），可删除或继续复核。
 
+## 上传 GitHub 与 CI/CD
+
+当前仓库已初始化在 `mvp/` 的 `main` 分支（提交历史完整），**尚未配置 remote、尚未在 GitHub 实际运行**；`.env` 与 `data/` 已在 `.gitignore`，`技术讲解-全链路.md` 只是本地文件（已加入 `.git/info/exclude`，不会推上去）。
+
+### 1. 推送仓库
+
+1. 先在 GitHub 新建空仓库（建议 Private；**不要**勾选初始化 README/.gitignore/LICENSE）。
+2. 在本机 `mvp/` 执行（替换 `<owner>/<repo>`）：
+
+```bash
+cd C:/Users/Yukinori/WorkBuddy/2026-12-15-20-23-21/mvp
+git status
+git remote add origin https://github.com/<owner>/<repo>.git   # 已有 origin 则用 git remote set-url origin ...
+git push -u origin main
+```
+
+3. 认证：HTTPS 推送时用 Git Credential Manager 登录，或输入带 `Contents: Read and write` 权限的 Personal Access Token（不要用账号密码；不要把 token 写进 remote URL 或提交）。
+4. 如果你更习惯 GitHub CLI：本机当前**没有安装 `gh`**；可先安装（如 `winget install --id GitHub.cli`，未在本机实测），再 `gh auth login` 后执行 `gh repo create <repo> --private --source . --remote origin --push`。
+
+### 2. 已准备好的工作流（`.github/workflows/`）
+
+| 工作流 | 触发 | 做什么 |
+|---|---|---|
+| `ci.yml` | push `main`、任意 PR、手动 | `tests + offline eval gates`：Python 3.12 → 依赖安装 → `compileall` → `pytest`（50 个）→ `seed_samples` → 离线检索评测门禁（30 题，local_hash）→ **合同规则离线评测门禁**（`--rules-only --gate --min-recall 0.60 --max-extra 0`）→ `docker build + smoke test`：构建镜像、启动容器、校验 `/api/health`（版本 0.6.0、合同模块启用）和首页包含「合同审核」 |
+| `release-image.yml` | 推送 `v*` tag 或手动 | 构建并推送镜像到 **GHCR**：`ghcr.io/<owner>/<repo>:<version>`、`:<major>.<minor>`、`:<sha>`、`:latest`（用 `GITHUB_TOKEN`，权限 `packages: write`） |
+| `live-eval.yml` | **仅手动** `workflow_dispatch` | 用真实模型跑检索评测门禁 + LLM-as-judge + 合同 LLM 评测，并上传 JSON 结果 artifact；需要仓库 Secret，不会在 PR/外部 fork 自动运行 |
+| `.github/dependabot.yml` | 每周 | 更新 pip 依赖、GitHub Actions 和 Docker 基础镜像的 PR |
+
+**安全约定**：CI 与 `live-eval` 只通过 GitHub Secrets 读取 Key（`MVP_LLM_API_KEY`，或 `DASHSCOPE_API_KEY`）；任何 workflow、代码、文档、日志都不打印 Key。PR 触发的 CI 不注入任何 Secret。
+
+### 3. 配置 Secrets（仅当要手动跑真实模型评测）
+
+仓库 **Settings → Secrets and variables → Actions → New repository secret**：
+
+- `MVP_LLM_API_KEY`（或 `DASHSCOPE_API_KEY`）：DashScope Key。然后 Actions → `live-eval` → Run workflow。
+- 可选建 Environment（如 `live-eval`）并限制审批/仅 main 可用；不要把 Key 写进 `.env.example`、README 或任何提交。
+- 已检查本地工作区：Key 只存在于被忽略的 `mvp/.env`；推上去前可再跑：
+  `git ls-files | grep -E '^\.env$|^data/'` 应为空。
+
+### 4. 分支保护与合并门禁
+
+仓库 **Settings → Branches / Rules → Add branch protection rule**（`main`）：
+
+- 要求通过 PR 合并（Require a pull request before merging）
+- Require status checks：选 `tests + offline eval gates`、`docker build + smoke test`
+- 可再开启 Require linear history / Dismiss stale approvals。
+
+### 5. 发布镜像（CD 产物）与部署
+
+```bash
+cd mvp
+git tag v0.6.0
+git push origin v0.6.0      # 或 Actions → release-image → Run workflow
+```
+
+成功后镜像在 `ghcr.io/<owner>/<repo>:v0.6.0` 等 tag（首次发布后到 Packages 确认可见性与部署凭据）。任意可运行 Docker 的服务器/VPS 上：
+
+```bash
+docker pull ghcr.io/<owner>/<repo>:v0.6.0
+docker run -d --name knowledge-agent -p 8000:8000 \
+  -v /srv/knowledge-agent:/data --env-file /etc/knowledge-agent.env --restart unless-stopped \
+  ghcr.io/<owner>/<repo>:v0.6.0
+```
+
+`/etc/knowledge-agent.env`（服务器本地、`chmod 600`，不进 Git）示例：
+
+```env
+MVP_AUTH_REQUIRED=1
+MVP_SEED_DEMO_USERS=0          # 生产关闭演示账号，先创建正式账号
+MVP_LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+MVP_LLM_API_KEY=<服务器密文/密钥管理注入>
+MVP_LLM_MODEL=qwen-plus
+MVP_EMBEDDING_PROVIDER=openai_compatible
+MVP_EMBEDDING_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+MVP_EMBEDDING_API_KEY=<同上>
+MVP_EMBEDDING_MODEL=text-embedding-v4
+MVP_EMBEDDING_DIMENSIONS=1024
+MVP_VECTOR_SCORE_THRESHOLD=0.55
+MVP_BM25_SCORE_THRESHOLD=2.5
+```
+
+- 部署后建议前置 Caddy/Nginx 做 HTTPS 与反向代理，持久化 `/data` 并做备份；`docker compose`（本目录）也可在服务器上直接构建运行。
+- 全自动部署到 VPS 可以在仓库加一个 deploy workflow（SSH 到服务器执行 `docker pull` + `docker compose up -d`），需要新建 Secrets：`DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`；**截至当前尚未添加**（需要你提供目标服务器信息后再加）。
+- 托管平台（Render / Railway / Fly.io / K8s 等）同样可以直接用 GHCR 镜像部署；本仓库未内置这些平台的配置。
+- **诚实说明**：本机没有 Docker 和 GitHub 远端，`docker-build`、`release-image`、GitHub Actions 都**尚未实际跑过**；workflow YAML 已本地解析校验、等价离线命令已跑通，Dockerfile 与工作流会在首次 push 后由 GitHub 验证（若失败看 Actions 日志修）。
+
 ## 配置
 
 复制 `.env.example` 为 `.env` 填写。当前工作区 `.env` 已配置 DashScope，敏感 Key 不写入本文档/代码：
@@ -255,7 +341,7 @@ cd mvp
 
 测试覆盖：解析/切块/检索/Embedding/HTTP stub 端到端、可观测性、Agent（工具/确认/幂等/过期/限额/降级）、v0.5 安全（登录/401/RBAC/ACL/注入/限流/预算/审批/工单 ACL/多轮/确认后续跑/SSE），以及 **v0.6 合同审核**（条款分段与偏移、引用逐字定位、规则缺失检测、启发式、LLM 发现校验/伪造引用丢弃/错条款号自动重定位、人工复核、报告导出、合同 ACL）。
 
-CI 等价离线命令（无 Key，`local_hash`）已在本地跑通；v0.6 后全量测试为 **50 passed**（CI workflow 仍只跑原有 pytest + `run_eval --gate`，未纳入合同评测）。
+CI 等价离线命令（无 Key，`local_hash`）已在本地跑通；v0.6 后全量测试为 **50 passed**。`ci.yml` 现包含两套离线门禁（检索 30 题 + 合同规则评测）与 Docker 构建烟雾测试，但**尚未在 GitHub 实际运行**，见「上传 GitHub 与 CI/CD」。
 
 ### 实测记录（2026-12-21，合同审核 v0.6，DashScope `qwen-plus`）
 
@@ -311,7 +397,10 @@ mvp/
 ├─ eval/contract_cases.json  # 合同审核评测样例与期望规则
 ├─ scripts/              # seed_samples.py / run_eval.py / run_answer_eval.py / run_contract_eval.py / reindex.py
 ├─ tests/                # 50 个 pytest（含 test_security.py / test_v05_agent_stream.py / test_contracts.py）
-├─ .github/workflows/ci.yml  # pytest + 离线评测门禁（未在 GitHub 实际运行）
+├─ .github/workflows/ci.yml            # pytest + 两套离线评测门禁 + Docker 构建烟雾测试
+├─ .github/workflows/release-image.yml # 推送 v* tag 时构建并 push 到 GHCR
+├─ .github/workflows/live-eval.yml     # 手动真实模型评测（需 Secret MVP_LLM_API_KEY）
+├─ .github/dependabot.yml              # pip / actions / docker 每周更新 PR
 ├─ .dockerignore / .gitignore
 ├─ requirements.txt      # fastapi / uvicorn / pypdf / httpx / qdrant-client / langgraph / pytest
 ├─ .env.example / start_mvp.bat
@@ -350,7 +439,7 @@ mvp/
 - **限流/预算为单进程与演示级**：内存限流不跨 worker；每日预算按 UTC 日累计，无告警、无钉钉/邮件通知、无 LiteLLM 硬预算网关；Embedding token 仍未计入成本，单价默认 0。
 - **评测仍是小语料**：30 题围绕 5 篇样例文档合成，阈值 0.55/2.5 与门禁阈值只针对样例；`run_answer_eval.py` 是 LLM-as-judge 轻量替代，只在 3 题上验过运行，分数受评委模型偏差影响，不等于人工评测；未接入 Ragas/DeepEval。
 - **可观测性仍无外部 tracing**：没有 Langfuse/OpenTelemetry、看板、告警、日志轮转/保留/脱敏；`query_logs`/`audit_log` 可被有写权限者修改，不是不可篡改审计。
-- **CI 未在 GitHub 实际运行**：workflow 已写并做过 YAML 校验，等价命令已本地离线跑通（44 tests + 30/30 gate），但仍未 push 到远端触发真实 Actions。
+- **CI 未在 GitHub 实际运行**：workflow 已写并做过 YAML 解析校验，等价命令已本地离线跑通（50 tests + 检索 30/30 + 合同规则门禁 PASS），但本地无 GitHub 远端、无 Docker，`docker-build`、`release-image` 和 Actions 均未实际执行；首次 push 后需看 Actions 日志验证并修正。另当前 `.github/workflows/ci.yml` 不跑真实 LLM 评测（避免 Key 泄漏与费用），真实模型评测只在手动 `live-eval` 进行。
 - **Docker 未验证**：本机无 Docker，`Dockerfile` / `docker-compose.yml` 未构建运行；compose 里也没有独立 Qdrant/Postgres/Redis。
 - **未做的 RAG 深化**：无 Rerank、Query 改写（HyDE/多查询）、Docling/OCR 复杂解析、文档版本与增量替换、异步入库队列、回答缓存、负载/性能测试；PDF 仍只做文本抽取。
 - **只实测了 DashScope**：`text-embedding-v4` + `qwen-plus`；其他 OpenAI 兼容服务与远程 Qdrant 未实测。

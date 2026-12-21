@@ -1,16 +1,30 @@
 services:
   api:
     build: .
+    restart: unless-stopped
     ports:
       - "8000:8000"
     environment:
       MVP_DB_PATH: /data/app.db
+      MVP_QDRANT_PATH: /data/qdrant
+      MVP_AUTH_REQUIRED: ${MVP_AUTH_REQUIRED:-1}
+      MVP_SEED_DEMO_USERS: ${MVP_SEED_DEMO_USERS:-1}
       MVP_LLM_BASE_URL: ${MVP_LLM_BASE_URL:-https://api.openai.com/v1}
       MVP_LLM_API_KEY: ${MVP_LLM_API_KEY:-}
       MVP_LLM_MODEL: ${MVP_LLM_MODEL:-gpt-4o-mini}
+      MVP_EMBEDDING_PROVIDER: ${MVP_EMBEDDING_PROVIDER:-auto}
+      MVP_EMBEDDING_BASE_URL: ${MVP_EMBEDDING_BASE_URL:-https://api.openai.com/v1}
+      MVP_EMBEDDING_API_KEY: ${MVP_EMBEDDING_API_KEY:-}
+      MVP_EMBEDDING_MODEL: ${MVP_EMBEDDING_MODEL:-text-embedding-3-small}
     volumes:
       - mvp_data:/data
     command: sh -c "python scripts/seed_samples.py && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
 volumes:
   mvp_data:

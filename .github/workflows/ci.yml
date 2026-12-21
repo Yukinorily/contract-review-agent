@@ -4,13 +4,22 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test-and-eval:
+    name: tests + offline eval gates
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      # CI stays fully offline: deterministic local embeddings, no LLM/API keys.
+      # CI stays fully offline and deterministic: local embeddings, no LLM/API keys.
       MVP_EMBEDDING_PROVIDER: local_hash
       MVP_LLM_API_KEY: ""
       MVP_EMBEDDING_API_KEY: ""
@@ -28,11 +37,15 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: requirements.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+
+      - name: Byte-compile check
+        run: python -m compileall -q app scripts
 
       - name: Run tests
         run: python -m pytest -q
@@ -40,7 +53,74 @@ jobs:
       - name: Seed sample knowledge base
         run: python scripts/seed_samples.py
 
-      - name: Retrieval evaluation gate
+      - name: Retrieval evaluation gate (offline embeddings)
         run: >-
           python scripts/run_eval.py --top-k 3 --gate
           --min-hit1 0.85 --min-hitk 0.95 --min-mrr 0.90
+
+      - name: Contract review rules-only evaluation gate
+        # No LLM in CI: deterministic missing-clause checks + heuristics only,
+        # so the issue-recall threshold is lower than the live-LLM run.
+        run: >-
+          python scripts/run_contract_eval.py --rules-only --gate
+          --min-recall 0.60 --max-extra 0
+
+  docker-build:
+    name: docker build + smoke test
+    needs: test-and-eval
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: knowledge-agent:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Run container smoke test
+        run: |
+          set -euo pipefail
+          docker run -d --name mvp-ci -p 8000:8000 \
+            -e MVP_AUTH_REQUIRED=0 \
+            -e MVP_EMBEDDING_PROVIDER=local_hash \
+            knowledge-agent:ci
+          cleanup() {
+            docker logs mvp-ci || true
+            docker rm -f mvp-ci || true
+          }
+          trap cleanup EXIT
+          healthy=0
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/api/health -o /tmp/health.json; then
+              healthy=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$healthy" != "1" ]; then
+            echo "container did not become healthy in 30s"
+            exit 1
+          fi
+          python - <<'PY'
+          import json
+          import urllib.request
+
+          with open("/tmp/health.json", encoding="utf-8") as handle:
+              health = json.load(handle)
+          assert health["status"] == "ok", health
+          assert health["version"] == "0.6.0", health["version"]
+          assert health["contract_review"]["enabled"] is True
+          page = urllib.request.urlopen("http://127.0.0.1:8000/", timeout=5).read().decode("utf-8")
+          assert "合同审核" in page, "contract UI missing from index page"
+          print("container smoke OK:", health["version"], "| corpus:", health["corpus"])
+          PY

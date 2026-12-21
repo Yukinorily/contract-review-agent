@@ -1,0 +1,76 @@
+name: live-eval
+
+# Optional manual check against real models (consumes API tokens/money).
+# Requires a repository secret: MVP_LLM_API_KEY (or DASHSCOPE_API_KEY).
+# Never runs on pull_request or forks automatically.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MVP_LLM_BASE_URL: https://dashscope.aliyuncs.com/compatible-mode/v1
+  MVP_LLM_MODEL: qwen-plus
+  MVP_LLM_API_KEY: ${{ secrets.MVP_LLM_API_KEY || secrets.DASHSCOPE_API_KEY }}
+  MVP_EMBEDDING_PROVIDER: openai_compatible
+  MVP_EMBEDDING_BASE_URL: https://dashscope.aliyuncs.com/compatible-mode/v1
+  MVP_EMBEDDING_API_KEY: ${{ secrets.MVP_LLM_API_KEY || secrets.DASHSCOPE_API_KEY }}
+  MVP_EMBEDDING_MODEL: text-embedding-v4
+  MVP_EMBEDDING_DIMENSIONS: "1024"
+  MVP_EMBEDDING_BATCH_SIZE: "10"
+  MVP_VECTOR_SCORE_THRESHOLD: "0.55"
+  MVP_BM25_SCORE_THRESHOLD: "2.5"
+  MVP_DB_PATH: ${{ github.workspace }}/data/live.db
+  MVP_QDRANT_PATH: ${{ github.workspace }}/data/qdrant_live
+  MVP_QDRANT_COLLECTION: live_chunks
+
+jobs:
+  live-eval:
+    name: live LLM / embedding evaluations
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Preflight (requires MVP_LLM_API_KEY secret)
+        run: |
+          if [ -z "${MVP_LLM_API_KEY}" ]; then
+            echo "::error::Missing repository secret MVP_LLM_API_KEY (or DASHSCOPE_API_KEY). Add it under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Seed sample knowledge base
+        run: python scripts/seed_samples.py
+
+      - name: Retrieval evaluation gate (real embeddings)
+        run: >-
+          python scripts/run_eval.py --top-k 3 --gate
+          --min-hit1 0.85 --min-hitk 0.95 --min-mrr 0.90
+
+      - name: LLM-as-judge answer evaluation (sample of 5)
+        run: python scripts/run_answer_eval.py --limit 5
+
+      - name: Contract review evaluation (real LLM + rules)
+        run: python scripts/run_contract_eval.py --json-out data/contract_eval_live.json
+
+      - name: Upload contract evaluation details
+        uses: actions/upload-artifact@v4
+        with:
+          name: contract-eval-live
+          path: data/contract_eval_live.json
+          if-no-files-found: error
