@@ -11,30 +11,6 @@
 
 **在线仓库**：<https://github.com/Yukinorily/contract-review-agent> · **技术栈**：Python 3.12 · FastAPI · LangGraph · Qdrant · SQLite · DashScope `qwen-plus` / `text-embedding-v4` · python-docx / OOXML · 原生 HTML/CSS/JS · pytest · GitHub Actions · Docker
 
-## 最新版本 v1.2.0
-
-- **新增「流程自动化」：通用 YAML/JSON DAG 工作流引擎**（`app/workflow_engine.py`，与业务无关）：
-  - **声明式定义**：`workflows/*.yaml`（或 `.json`）描述 `nodes / depends_on / run_if / retries / config`；加载时做结构校验、Kahn 拓扑排序与环检测，按内容哈希生成 `definition_hash` 作为版本指纹
-  - **持久化运行状态**：`workflow_runs` / `workflow_steps` / `workflow_events` 三张表；每次状态迁移写库，步骤保存输入输出快照、尝试次数、耗时与幂等键——不存在「内存里跑一半」
-  - **条件分支与跳过传播**：`condition` 节点输出 `{result, actual}`；`run_if` 守卫控制分支；未选中分支标记 `skipped` 并向下游传播；聚合节点用 `tolerate_skip: true` 显式容忍缺失（未声明容忍的节点遇到被跳过的上游同样跳过）
-  - **重试 + 幂等键**：`retries`（0–5）/ `retry_delay_ms`；每次尝试拿到同一个确定性 `idempotency_key = sha1(run_id + node_id + 上游输出)`，副作用方按键去重（避免重复建单/重复写入）
-  - **人工审批门（HITL）**：`gate` 节点把运行挂起为 `waiting_approval` 并把「等待」本身落库；审批通过后从该节点继续，驳回则终止并跳过下游；换一个进程/引擎实例也能恢复
-  - **失败即终止**：任务失败（重试耗尽）后运行标为 `failed` 并保留原始错误，下游自动 `skipped`
-  - **可观测**：步骤时间线 + 追加式事件日志（`run_created / step_started / step_retry / gate_opened / gate_approved / run_resumed / run_completed …`）
-- **首个业务工作流：合同审查流程**（`workflows/contract_review.yaml`，7 节点）：
-  `parse_contract`（解析条款与规则库）→ `review_contract`（规则 + LLM 审查，`retries: 1`）→ `risk_gate`（高风险数 > 0 ?）→ `legal_approval`（法务复核审批门，角色 `legal_reviewer / approver / admin`）→ 通过后按分支走 `redline`（生成 Word 修订稿）或 `fast_track`（无高风险走快速通道）→ `finalize`（聚合结论，容忍一条分支被跳过）
-- **API 与权限**：`GET /api/workflows`、`GET /api/workflows/{id}`、`POST /api/workflows/{id}/runs`（支持 `idempotency_key`）、`GET /api/workflow-runs`、`GET /api/workflow-runs/{run_id}`、`POST /api/workflow-runs/{run_id}/decision`、`POST /api/workflow-runs/{run_id}/cancel`；运行记录按发起人隔离（`legal_reviewer / approver / admin` 可见全部）；审批角色取自 gate 配置；启动/审批/取消全部写 `audit_log`
-- **前端「流程中心」**：选择合同一键启动 → 左侧运行列表自动刷新 → 右侧步骤时间线（状态、尝试次数、耗时、幂等键、输出快照）→ 审批门卡片直接通过/驳回并填意见 → 事件日志可展开
-- **工程化**：新增 `tests/test_workflows.py` **10 个测试**（环检测/缺失依赖、条件运算符、分支与聚合、重试幂等、失败传播、跨实例恢复审批门、驳回/取消、合同审查高/低风险两条路径、幂等键与参数校验、RBAC 越权与 401/403/409）；pytest 合计 **84 passed**；`contract_review.yaml` 在测试中随引擎加载校验
-
-### 上一版本 v1.1.0（故障助手 · SRE Copilot）
-
-- LangGraph 证据驱动诊断：确定性预取 → 工具循环（最多 6 步 / 8 次工具调用）→ 结构化诊断（假设必须引用 `evidence_id`）→ 证据校验（无证据/推测性假设丢弃）→ 建单需审批人确认 → 复盘 Markdown 导出
-- 7 个工具、8 个模拟场景隔离遥测（`app/incident_data.py`）、离线规则初筛降级；真实模型评测 8/8、平均 26.7 秒、tokens 43,226→9,235；详见下方「故障助手」章节与截图
-
-> **定位说明**：本项目是可运行、可评测、可部署的工程化版本，但尚未经过真实业务试点与生产级验证，也不提供法律意见；故障助手当前使用**模拟遥测数据**，诊断仅作辅助参考。已实测与未实测的边界都写在「当前限制」里。
-> 仓库不包含任何 Key；`.env` 已 gitignore，没有 Key 时会自动回退到 `local_hash` 演示向量与离线片段回答。
-
 ## 界面截图（功能页）
 
 ### 1. 流程中心：审批门挂起，等待法务确认（v1.2 最新）
@@ -193,6 +169,30 @@ BM25 + Qdrant 向量 RRF 融合检索，回答带 `[n]` 引用；展开可查看
 - **Prompt 版本**：`app/prompts.py`：`PROMPT_VERSION=2026-12-21.r1`、`CONTRACT_REVIEW_PROMPT_VERSION=2026-12-21.r2`、`CONTRACT_VALIDATOR_PROMPT_VERSION=2026-12-21.r1`、`INCIDENT_PROMPT_VERSION=2026-12-21.r2`、`INCIDENT_DIAGNOSIS_PROMPT_VERSION=2026-12-21.r2`；可用 `APP_PROMPT_VERSION` 覆盖主版本
 - **评测**：`scripts/run_eval.py` 检索；`scripts/run_contract_eval.py` 合同；`scripts/run_incident_eval.py` 故障助手（`--offline` 固定场景检查 / 默认真实模型评测 / `--gate`）；`scripts/run_answer_eval.py` 可选 LLM-as-judge；`scripts/scan_secrets.py` 密钥扫描
 - **通用**：FastAPI + Swagger `/docs`；**84 个 pytest**；原生 HTML/CSS/JS 单页界面（无外部 CDN）；`start_server.bat`（Windows 双击常驻 8001）
+
+## 最新版本 v1.2.0
+
+- **新增「流程自动化」：通用 YAML/JSON DAG 工作流引擎**（`app/workflow_engine.py`，与业务无关）：
+  - **声明式定义**：`workflows/*.yaml`（或 `.json`）描述 `nodes / depends_on / run_if / retries / config`；加载时做结构校验、Kahn 拓扑排序与环检测，按内容哈希生成 `definition_hash` 作为版本指纹
+  - **持久化运行状态**：`workflow_runs` / `workflow_steps` / `workflow_events` 三张表；每次状态迁移写库，步骤保存输入输出快照、尝试次数、耗时与幂等键——不存在「内存里跑一半」
+  - **条件分支与跳过传播**：`condition` 节点输出 `{result, actual}`；`run_if` 守卫控制分支；未选中分支标记 `skipped` 并向下游传播；聚合节点用 `tolerate_skip: true` 显式容忍缺失（未声明容忍的节点遇到被跳过的上游同样跳过）
+  - **重试 + 幂等键**：`retries`（0–5）/ `retry_delay_ms`；每次尝试拿到同一个确定性 `idempotency_key = sha1(run_id + node_id + 上游输出)`，副作用方按键去重（避免重复建单/重复写入）
+  - **人工审批门（HITL）**：`gate` 节点把运行挂起为 `waiting_approval` 并把「等待」本身落库；审批通过后从该节点继续，驳回则终止并跳过下游；换一个进程/引擎实例也能恢复
+  - **失败即终止**：任务失败（重试耗尽）后运行标为 `failed` 并保留原始错误，下游自动 `skipped`
+  - **可观测**：步骤时间线 + 追加式事件日志（`run_created / step_started / step_retry / gate_opened / gate_approved / run_resumed / run_completed …`）
+- **首个业务工作流：合同审查流程**（`workflows/contract_review.yaml`，7 节点）：
+  `parse_contract`（解析条款与规则库）→ `review_contract`（规则 + LLM 审查，`retries: 1`）→ `risk_gate`（高风险数 > 0 ?）→ `legal_approval`（法务复核审批门，角色 `legal_reviewer / approver / admin`）→ 通过后按分支走 `redline`（生成 Word 修订稿）或 `fast_track`（无高风险走快速通道）→ `finalize`（聚合结论，容忍一条分支被跳过）
+- **API 与权限**：`GET /api/workflows`、`GET /api/workflows/{id}`、`POST /api/workflows/{id}/runs`（支持 `idempotency_key`）、`GET /api/workflow-runs`、`GET /api/workflow-runs/{run_id}`、`POST /api/workflow-runs/{run_id}/decision`、`POST /api/workflow-runs/{run_id}/cancel`；运行记录按发起人隔离（`legal_reviewer / approver / admin` 可见全部）；审批角色取自 gate 配置；启动/审批/取消全部写 `audit_log`
+- **前端「流程中心」**：选择合同一键启动 → 左侧运行列表自动刷新 → 右侧步骤时间线（状态、尝试次数、耗时、幂等键、输出快照）→ 审批门卡片直接通过/驳回并填意见 → 事件日志可展开
+- **工程化**：新增 `tests/test_workflows.py` **10 个测试**（环检测/缺失依赖、条件运算符、分支与聚合、重试幂等、失败传播、跨实例恢复审批门、驳回/取消、合同审查高/低风险两条路径、幂等键与参数校验、RBAC 越权与 401/403/409）；pytest 合计 **84 passed**；`contract_review.yaml` 在测试中随引擎加载校验
+
+### 上一版本 v1.1.0（故障助手 · SRE Copilot）
+
+- LangGraph 证据驱动诊断：确定性预取 → 工具循环（最多 6 步 / 8 次工具调用）→ 结构化诊断（假设必须引用 `evidence_id`）→ 证据校验（无证据/推测性假设丢弃）→ 建单需审批人确认 → 复盘 Markdown 导出
+- 7 个工具、8 个模拟场景隔离遥测（`app/incident_data.py`）、离线规则初筛降级；真实模型评测 8/8、平均 26.7 秒、tokens 43,226→9,235；详见上方「故障助手」章节与截图
+
+> **定位说明**：本项目是可运行、可评测、可部署的工程化版本，但尚未经过真实业务试点与生产级验证，也不提供法律意见；故障助手当前使用**模拟遥测数据**，诊断仅作辅助参考。已实测与未实测的边界都写在「当前限制」里。
+> 仓库不包含任何 Key；`.env` 已 gitignore，没有 Key 时会自动回退到 `local_hash` 演示向量与离线片段回答。
 
 ## 架构
 
