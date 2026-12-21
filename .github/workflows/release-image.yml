@@ -4,9 +4,9 @@ name: release-image
 # Triggered by version tags (v*) or manually from the Actions tab.
 #
 # Example:
-#   git tag v1.1.0
-#   git push origin v1.1.0
-# Image: ghcr.io/<owner>/<repo>:1.1.0, :1.1, :latest, :sha-<commit>
+#   git tag v1.2.0
+#   git push origin v1.2.0
+# Image: ghcr.io/<owner>/<repo>:1.2.0, :1.2, :latest, :sha-<commit>
 #
 # Actual deployment to a server/cloud is intentionally not hard-coded here;
 # see README "CI/CD" for deployment options (VPS + SSH, Render/Railway/Fly, K8s).

@@ -144,12 +144,15 @@ jobs:
           with open("/tmp/health.json", encoding="utf-8") as handle:
               health = json.load(handle)
           assert health["status"] == "ok", health
-          assert health["version"] == "1.1.0", health["version"]
+          assert health["version"] == "1.2.0", health["version"]
           assert health["contract_review"]["enabled"] is True
           assert health["contract_review"]["pii_redaction"] is True
           assert health["incident_copilot"]["enabled"] is True
           assert "get_service_health" in health["incident_copilot"]["tools"]
+          assert health["workflow_automation"]["enabled"] is True
+          assert any(item["id"] == "contract_review" for item in health["workflow_automation"]["definitions"])
           page = urllib.request.urlopen("http://127.0.0.1:8000/", timeout=5).read().decode("utf-8")
           assert "合同审核" in page, "contract UI missing from index page"
+          assert "流程中心" in page, "workflow UI missing from index page"
           print("container smoke OK:", health["version"], "| corpus:", health["corpus"])
           PY
