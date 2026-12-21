@@ -33,13 +33,13 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # SHA-256 repository: fetch by ref name instead of raw commit SHA.
           ref: ${{ github.ref }}
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -72,7 +72,7 @@ jobs:
         run: python scripts/run_contract_eval.py --json-out data/contract_eval_live.json
 
       - name: Upload contract evaluation details
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: contract-eval-live
           path: data/contract_eval_live.json
