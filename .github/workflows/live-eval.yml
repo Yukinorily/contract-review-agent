@@ -32,11 +32,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          # SHA-256 repository: fetch by ref name instead of raw commit SHA.
-          ref: ${{ github.ref }}
+      - name: Checkout (SHA-256 repository)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # actions/checkout initializes a SHA-1 repo, which cannot talk to a
+          # SHA-256 remote ("mismatched algorithms"). Init in the server's format.
+          git init --object-format=sha256 .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --depth=1 origin "${GITHUB_REF}"
+          git checkout --detach FETCH_HEAD
+          echo "checked out $(git rev-parse --short HEAD) object-format=$(git rev-parse --show-object-format)"
 
       - name: Set up Python
         uses: actions/setup-python@v5
