@@ -144,6 +144,58 @@
     .tag.ok { background: var(--ok-soft); color: var(--ok); }
     .stream-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); cursor: pointer; }
     .stream-toggle input { accent-color: var(--brand); }
+    .contract-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+    .contract-toolbar { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; background: var(--panel); }
+    .contract-upload-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .contract-upload-row input[type=file] { font-size: 12px; max-width: 220px; }
+    .contract-upload-row select { border: 1px solid var(--border); border-radius: 7px; padding: 5px 6px; font-size: 12px; background: var(--soft); color: var(--text); }
+    .contract-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px 1fr; }
+    .contract-list-wrap { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: #fbfcfd; }
+    .contract-list-head { padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); font-size: 13px; }
+    .contract-list { overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .contract-item { border: 1px solid var(--border); border-radius: 9px; padding: 8px 9px; background: var(--panel); cursor: pointer; text-align: left; width: 100%; font: inherit; }
+    .contract-item:hover { border-color: var(--brand); }
+    .contract-item.active { border-color: var(--brand); box-shadow: 0 0 0 2px rgba(36,86,214,.1); }
+    .contract-item .name { font-size: 12px; font-weight: 500; word-break: break-all; }
+    .contract-item .sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .contract-detail { overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+    .contract-detail-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: flex-start; }
+    .contract-title { font-size: 15px; font-weight: 600; word-break: break-all; }
+    .contract-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .disclaimer { font-size: 11px; color: var(--muted); background: var(--soft); border: 1px dashed var(--border); border-radius: 8px; padding: 7px 9px; }
+    .review-summary { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--panel); display: flex; flex-direction: column; gap: 6px; }
+    .review-summary .summary-text { font-size: 13px; white-space: pre-wrap; }
+    .summary-chips { display: flex; gap: 6px; flex-wrap: wrap; font-size: 11px; }
+    .badge { display: inline-block; font-size: 11px; line-height: 18px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--border); background: var(--soft); color: var(--muted); }
+    .badge.high { background: var(--danger-soft); color: var(--danger); border-color: #f3c1bb; }
+    .badge.medium { background: var(--warn-soft); color: var(--warn); border-color: #f0d39a; }
+    .badge.low { background: var(--ok-soft); color: var(--ok); border-color: #bfe3ce; }
+    .badge.brand { background: var(--brand-soft); color: var(--brand); border-color: #cdd8ff; }
+    .finding-card { border: 1px solid var(--border); border-left: 4px solid var(--border); border-radius: 9px; padding: 10px 11px; background: var(--panel); display: flex; flex-direction: column; gap: 6px; }
+    .finding-card.high { border-left-color: var(--danger); }
+    .finding-card.medium { border-left-color: #d97706; }
+    .finding-card.low { border-left-color: var(--ok); }
+    .finding-card.decision-accepted { background: #f6fbf8; }
+    .finding-card.decision-rejected { opacity: .72; }
+    .finding-head { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .finding-title { font-size: 13px; font-weight: 500; }
+    .finding-quote { border-left: 3px solid var(--border); background: var(--soft); padding: 6px 8px; font-size: 12px; white-space: pre-wrap; word-break: break-word; border-radius: 0 6px 6px 0; color: #374151; }
+    .finding-row { font-size: 12px; color: #374151; }
+    .finding-row b { font-weight: 500; color: var(--text); }
+    .finding-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 2px; }
+    .finding-note { flex: 1; min-width: 140px; border: 1px solid var(--border); border-radius: 6px; padding: 4px 7px; font-size: 11px; background: var(--soft); }
+    .clauses-block { display: flex; flex-direction: column; gap: 6px; }
+    .clause-item { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+    .clause-item summary { cursor: pointer; padding: 7px 9px; font-size: 12px; display: flex; gap: 8px; align-items: center; list-style: none; }
+    .clause-item summary::-webkit-details-marker { display: none; }
+    .clause-id { color: var(--brand); font-weight: 500; flex: 0 0 auto; }
+    .clause-content { padding: 0 10px 9px; font-size: 12px; white-space: pre-wrap; word-break: break-word; color: #374151; border-top: 1px dashed var(--border); padding-top: 7px; }
+    .clause-item.target { box-shadow: 0 0 0 2px var(--brand); }
+    .section-label { font-size: 13px; font-weight: 600; margin: 2px 0 0; }
+    @media (max-width: 900px) {
+      .contract-body { grid-template-columns: 1fr; }
+      .contract-list-wrap { border-right: 0; border-bottom: 1px solid var(--border); max-height: 180px; }
+    }
     @media (max-width: 900px) {
       .app { height: auto; min-height: 100vh; padding: 12px; }
       .layout { grid-template-columns: 1fr; }
@@ -178,7 +230,7 @@
         <div class="logo">KB</div>
         <div>
           <h1>企业知识库助手</h1>
-          <div class="subtitle">Agent + RAG MVP v0.5 · 登录/RBAC · 部门/密级检索过滤 · 多轮会话 · 流式回答 · 日志/成本</div>
+          <div class="subtitle">Agent + RAG + 合同审核 MVP v0.6 · 登录/RBAC · 部门/密级过滤 · 多轮 Agent · 流式 · 合同条款审查/人工复核/报告</div>
         </div>
       </div>
       <div class="header-right">
@@ -233,8 +285,8 @@
       <main class="card chat">
         <div class="chat-head">
           <div>
-            <h2 class="section-title" style="margin:0">问答</h2>
-            <div class="meta">Agent：search_knowledge / get_ticket / create_ticket（写操作需确认） · 检索：BM25 + Qdrant</div>
+            <h2 id="chatTitle" class="section-title" style="margin:0">问答</h2>
+            <div id="chatDesc" class="meta">Agent：search_knowledge / get_ticket / create_ticket（写操作需确认） · 检索：BM25 + Qdrant</div>
             <div id="retrievalMeta" class="meta"></div>
             <div id="embedWarn" class="meta" style="color:#9a5b00"></div>
             <div id="opsMeta" class="meta"></div>
@@ -243,12 +295,48 @@
             <div class="mode-switch" id="modeSwitch">
               <button class="mode-btn active" data-mode="agent">Agent 助手</button>
               <button class="mode-btn" data-mode="rag">知识库问答</button>
+              <button class="mode-btn" data-mode="contract">合同审核</button>
             </div>
             <label id="streamToggleWrap" class="stream-toggle" style="display:none"><input type="checkbox" id="streamToggle" checked /> 流式回答</label>
             <button id="newThreadBtn" class="btn ghost small">新会话</button>
             <div id="chunkMeta" class="meta"></div>
           </div>
         </div>
+        <section id="contractPanel" class="contract-panel" style="display:none">
+          <div class="contract-toolbar">
+            <div class="contract-upload-row">
+              <input type="file" id="contractFile" accept=".txt,.md,.markdown,.pdf,.docx" />
+              <select id="contractType"><option value="purchase_service">采购/服务合同</option></select>
+              <select id="contractStance"><option value="party_a">甲方视角</option><option value="party_b">乙方视角</option></select>
+              <select id="contractDept">
+                <option value="general">general（全公司）</option>
+                <option value="engineering">engineering</option>
+                <option value="hr">hr</option>
+                <option value="finance">finance</option>
+                <option value="security">security</option>
+                <option value="platform">platform</option>
+              </select>
+              <select id="contractCls">
+                <option value="public">public（公开）</option>
+                <option value="internal" selected>internal（内部）</option>
+                <option value="confidential">confidential（机密）</option>
+              </select>
+              <button id="contractUploadBtn" class="btn">上传并审查</button>
+            </div>
+            <div class="meta">合同审核为 AI 初审辅助，不构成法律意见；高风险条款须法务复核。合同按部门/密级控制访问，默认仅本部门可见。</div>
+            <div id="contractMsg" class="meta"></div>
+          </div>
+          <div class="contract-body">
+            <div class="contract-list-wrap">
+              <div class="contract-list-head">
+                <strong>合同列表 <span id="contractCount" class="cite-score"></span></strong>
+                <button id="contractRefreshBtn" class="btn ghost small">刷新</button>
+              </div>
+              <div id="contractList" class="contract-list"><div class="empty">还没有合同。上传一份合同开始审查。</div></div>
+            </div>
+            <div id="contractDetail" class="contract-detail"><div class="empty">选择左侧合同查看条款与审查结果。</div></div>
+          </div>
+        </section>
         <div id="messages" class="messages"></div>
         <div class="composer">
           <textarea id="question" rows="1" placeholder="输入问题，或让助手查/建工单…（Enter 发送，Shift+Enter 换行）"></textarea>
@@ -256,12 +344,15 @@
         </div>
       </main>
     </div>
-    <div class="footnote">MVP 0.5 · 认证与权限为本地演示实现（PBKDF2 + Bearer 会话）· 部门/密级在 Qdrant 与 BM25 两路生效 · 写操作需审批人确认</div>
+    <div class="footnote">MVP 0.6 · 本地认证/RBAC · 部门/密级过滤 · 合同审查（规则+LLM、逐字引用校验、人工复核、报告导出）仅作初审辅助，不构成法律意见</div>
   </div>
 
   <script>
     const TOKEN_KEY = "mvp_token";
-    const state = { docs: [], busy: false, health: null, mode: "agent", token: localStorage.getItem(TOKEN_KEY) || "", user: null, threadId: newThreadId() };
+    const state = { docs: [], busy: false, health: null, mode: "agent", token: localStorage.getItem(TOKEN_KEY) || "", user: null, threadId: newThreadId(), contracts: [], currentContractId: null, contractDetail: null, contractBusy: false };
+    const STANCE_LABELS = { party_a: "甲方视角", party_b: "乙方视角" };
+    const SEVERITY_LABELS = { high: "高风险", medium: "中风险", low: "低风险" };
+    const DECISION_LABELS = { pending: "待复核", accepted: "已接受", rejected: "已驳回" };
     const $ = (id) => document.getElementById(id);
 
     function newThreadId() {
@@ -444,10 +535,299 @@
       document.querySelectorAll(".mode-btn").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.mode === state.mode);
       });
+      const isContract = state.mode === "contract";
+      $("contractPanel").style.display = isContract ? "flex" : "none";
+      $("messages").style.display = isContract ? "none" : "flex";
+      document.querySelector(".composer").style.display = isContract ? "none" : "flex";
+      $("newThreadBtn").style.display = isContract ? "none" : "inline-flex";
       $("streamToggleWrap").style.display = state.mode === "rag" ? "inline-flex" : "none";
+      $("chatTitle").textContent = isContract ? "合同审核" : (state.mode === "agent" ? "Agent 助手" : "知识库问答");
+      $("chatDesc").textContent = isContract
+        ? "规则库 + LLM 初审 → 逐字引用校验 → 人工复核 → 报告导出（不构成法律意见）"
+        : (state.mode === "agent"
+          ? "Agent：search_knowledge / get_ticket / create_ticket（写操作需确认） · 检索：BM25 + Qdrant"
+          : "知识库问答：BM25 + Qdrant 混合检索 · 可切换 SSE 流式回答");
       $("question").placeholder = state.mode === "agent"
         ? "试试：年假有几天？ / 查工单 INC-1001 / 创建一个工单…（Enter 发送）"
         : "输入知识库问题，例如：生产变更需要谁审批？（Enter 发送，Shift+Enter 换行）";
+    }
+
+    // ------------------------------------------------------- contract review
+    function setContractMsg(text, isError = false) {
+      const el = $("contractMsg");
+      if (!el) return;
+      el.textContent = text || "";
+      el.style.color = isError ? "var(--danger)" : "var(--muted)";
+    }
+
+    function renderContractList() {
+      $("contractCount").textContent = state.contracts.length ? `(${state.contracts.length})` : "";
+      const box = $("contractList");
+      if (!state.contracts.length) {
+        box.innerHTML = `<div class="empty">还没有合同。上传一份合同开始审查。</div>`;
+        return;
+      }
+      box.innerHTML = state.contracts.map((c) => {
+        const risk = c.risk_counts || {};
+        const tags = c.status === "reviewed"
+          ? `<span class="badge high">高 ${risk.high || 0}</span><span class="badge medium">中 ${risk.medium || 0}</span><span class="badge low">低 ${risk.low || 0}</span>`
+          : `<span class="badge">待审查</span>`;
+        return `<button class="contract-item ${c.id === state.currentContractId ? "active" : ""}" data-contract-id="${escapeHtml(c.id)}">
+          <div class="name">${escapeHtml(c.filename)}</div>
+          <div class="sub">${escapeHtml(c.department || "general")} / ${escapeHtml(c.classification || "internal")} · ${escapeHtml(STANCE_LABELS[c.stance] || c.stance || "")} · ${c.clause_count} 条</div>
+          <div class="doc-tags" style="margin-top:4px">${tags}</div>
+        </button>`;
+      }).join("");
+    }
+
+    function renderContractDetail() {
+      const box = $("contractDetail");
+      const d = state.contractDetail;
+      if (!d || !d.contract) {
+        box.innerHTML = `<div class="empty">选择左侧合同查看条款与审查结果。</div>`;
+        return;
+      }
+      const c = d.contract;
+      const review = d.review;
+      const findings = d.findings || [];
+      const risk = d.risk_counts || {};
+      const dec = d.decision_counts || {};
+      const pb = d.playbook || {};
+      const clsBadge = c.classification === "confidential" ? "high" : (c.classification === "public" ? "low" : "brand");
+      let html = `
+        <div class="contract-detail-head">
+          <div>
+            <div class="contract-title">${escapeHtml(c.filename)}</div>
+            <div class="doc-tags" style="margin-top:5px">
+              <span class="badge brand">${escapeHtml(pb.title || c.contract_type)}</span>
+              <span class="badge">${escapeHtml(d.stance_label || STANCE_LABELS[c.stance] || c.stance)}</span>
+              <span class="badge">${escapeHtml(c.department)}</span>
+              <span class="badge ${clsBadge}">${escapeHtml(c.classification)}</span>
+              <span class="badge">${c.clause_count} 条 · ${escapeHtml(c.parse_mode || "")}</span>
+            </div>
+            <div class="meta">ID ${escapeHtml(c.id)} · 上传人 ${escapeHtml(c.uploaded_by || "-")} · ${escapeHtml((c.created_at || "").slice(0, 19).replace("T", " "))} · 规则库 ${escapeHtml(pb.version || "-")}</div>
+          </div>
+          <div class="contract-actions">
+            <button class="btn small" data-contract-action="review">${review ? "重新审查" : "开始审查"}</button>
+            ${review ? `<button class="btn ghost small" data-contract-action="report">导出审查报告</button>` : ""}
+            <button class="btn ghost small" data-contract-action="delete">删除合同</button>
+          </div>
+        </div>
+        <div class="disclaimer">${escapeHtml(pb.disclaimer || "AI 初审辅助，不构成法律意见；高风险条款必须由法务/律师复核。")}</div>`;
+
+      if (!review) {
+        html += `<div class="review-summary"><div class="summary-text">尚未执行审查。点击「开始审查」运行规则库与 LLM 初审；未配置 LLM 时仅执行缺失条款检查与启发式规则。</div></div>`;
+      } else {
+        const modeLabel = review.mode === "llm_plus_rules" ? "规则 + LLM" : "仅规则/启发式";
+        html += `<div class="review-summary">
+          <div class="summary-chips">
+            <span class="badge brand">${modeLabel}</span>
+            <span class="badge">${escapeHtml(review.model || "未调用 LLM")}</span>
+            <span class="badge">tokens ${review.input_tokens || 0}→${review.output_tokens || 0}</span>
+            <span class="badge">${review.latency_ms || 0} ms</span>
+            <span class="badge high">高 ${risk.high || 0}</span>
+            <span class="badge medium">中 ${risk.medium || 0}</span>
+            <span class="badge low">低 ${risk.low || 0}</span>
+            <span class="badge">已接受 ${dec.accepted || 0} / 已驳回 ${dec.rejected || 0} / 待复核 ${dec.pending || 0}</span>
+            ${review.dropped_unverified ? `<span class="badge">丢弃未验证引用 ${review.dropped_unverified}</span>` : ""}
+          </div>
+          <div class="summary-text">${escapeHtml(review.summary || "")}</div>
+          ${review.warning ? `<div class="warning">${escapeHtml(review.warning)}</div>` : ""}
+        </div>
+        <div class="section-label">审查发现（${findings.length}）</div>`;
+        if (!findings.length) {
+          html += `<div class="review-summary"><div class="summary-text">未发现规则库范围内的问题（不代表合同无风险，仍须人工复核）。</div></div>`;
+        } else {
+          html += findings.map((f) => {
+            const sev = SEVERITY_LABELS[f.severity] ? f.severity : "medium";
+            const decision = f.decision || "pending";
+            const quoteHtml = f.quote
+              ? `<div class="finding-quote">${escapeHtml(f.quote)}</div>`
+              : `<div class="finding-quote">（无原文引用：结构化检查未在合同中发现对应条款）</div>`;
+            const clauseBtn = f.clause_id
+              ? `<button class="btn ghost small" data-clause-link="${escapeHtml(f.clause_id)}">定位 ${escapeHtml(f.clause_id)}</button>`
+              : "";
+            return `<div class="finding-card ${sev} decision-${decision}" data-finding-id="${f.id}">
+              <div class="finding-head">
+                <span class="badge ${sev}">${SEVERITY_LABELS[sev]}</span>
+                <span class="badge brand">${escapeHtml(f.rule_id)}</span>
+                <span class="finding-title">${escapeHtml(f.rule_title || "")}</span>
+                <span class="badge">${escapeHtml(f.source || "")}</span>
+                <span class="badge">${DECISION_LABELS[decision] || decision}</span>
+              </div>
+              ${quoteHtml}
+              <div class="finding-row"><b>问题：</b>${escapeHtml(f.issue || "")}</div>
+              <div class="finding-row"><b>建议：</b>${escapeHtml(f.suggestion || "")}</div>
+              <div class="finding-row">置信度 ${Number(f.confidence || 0).toFixed(2)}${f.decided_by ? ` · 复核人 ${escapeHtml(f.decided_by)}` : ""}${f.decision_note ? ` · 备注：${escapeHtml(f.decision_note)}` : ""}</div>
+              <div class="finding-actions">
+                <button class="btn ghost small" data-decision="accepted" data-finding="${f.id}">接受</button>
+                <button class="btn ghost small" data-decision="rejected" data-finding="${f.id}">驳回</button>
+                <button class="btn ghost small" data-decision="pending" data-finding="${f.id}">重置</button>
+                <input class="finding-note" data-note-for="${f.id}" placeholder="复核备注（可选）" value="${escapeHtml(f.decision_note || "")}" />
+                ${clauseBtn}
+              </div>
+            </div>`;
+          }).join("");
+        }
+      }
+      html += `<div class="section-label">合同条款（${(d.clauses || []).length}）</div>
+        <div class="clauses-block">${(d.clauses || []).map((cl) => `
+          <details class="clause-item" data-clause-id="${escapeHtml(cl.clause_id)}">
+            <summary><span class="clause-id">${escapeHtml(cl.clause_id)}</span><span>${escapeHtml(cl.heading || "")}</span></summary>
+            <div class="clause-content">${escapeHtml(cl.content || "")}</div>
+          </details>`).join("")}</div>`;
+      box.innerHTML = html;
+    }
+
+    async function loadContractDetail(contractId) {
+      state.currentContractId = contractId;
+      renderContractList();
+      try {
+        const data = await api(`/api/contracts/${encodeURIComponent(contractId)}`);
+        state.contractDetail = data;
+        renderContractDetail();
+      } catch (error) {
+        state.contractDetail = null;
+        renderContractDetail();
+        setContractMsg(`加载合同失败：${error.message}`, true);
+      }
+    }
+
+    async function loadContracts(selectId) {
+      try {
+        const data = await api("/api/contracts");
+        state.contracts = data.contracts || [];
+        const typeSelect = $("contractType");
+        if (data.types && data.types.length) {
+          const current = typeSelect.value;
+          typeSelect.innerHTML = data.types.map((t) => `<option value="${escapeHtml(t.contract_type)}">${escapeHtml(t.title || t.contract_type)}（${escapeHtml(t.version || "")}）</option>`).join("");
+          if (Array.from(typeSelect.options).some((opt) => opt.value === current)) typeSelect.value = current;
+        }
+        renderContractList();
+        const target = selectId || state.currentContractId || (state.contracts[0] && state.contracts[0].id);
+        if (target) await loadContractDetail(target);
+        else { state.contractDetail = null; state.currentContractId = null; renderContractDetail(); }
+      } catch (error) {
+        setContractMsg(`加载合同列表失败：${error.message}`, true);
+      }
+    }
+
+    async function reviewContractById(contractId) {
+      state.contractBusy = true;
+      setContractMsg("正在审查合同（规则库 + LLM，可能需要数十秒）…");
+      try {
+        const result = await api(`/api/contracts/${encodeURIComponent(contractId)}/review`, { method: "POST" });
+        state.currentContractId = contractId;
+        await loadContracts(contractId);
+        const risk = result.review ? {} : null;
+        const findings = result.findings || [];
+        const counts = { high: 0, medium: 0, low: 0 };
+        findings.forEach((f) => { if (counts[f.severity] !== undefined) counts[f.severity] += 1; });
+        setContractMsg(`审查完成（${result.review ? result.review.mode : ""}）：发现 ${findings.length} 条（高 ${counts.high} / 中 ${counts.medium} / 低 ${counts.low}）。请逐条人工复核。`);
+        loadStats();
+      } catch (error) {
+        setContractMsg(`审查失败：${error.message}`, true);
+      } finally {
+        state.contractBusy = false;
+      }
+    }
+
+    async function uploadAndReviewContract() {
+      if (state.contractBusy) return;
+      const file = $("contractFile").files && $("contractFile").files[0];
+      if (!file) {
+        setContractMsg("请先选择合同文件（TXT / MD / PDF / DOCX）", true);
+        return;
+      }
+      const form = new FormData();
+      form.append("file", file);
+      form.append("contract_type", $("contractType").value);
+      form.append("stance", $("contractStance").value);
+      form.append("department", $("contractDept").value);
+      form.append("classification", $("contractCls").value);
+      $("contractUploadBtn").disabled = true;
+      state.contractBusy = true;
+      setContractMsg("正在上传并解析合同条款…");
+      try {
+        const uploaded = await api("/api/contracts", { method: "POST", body: form });
+        $("contractFile").value = "";
+        state.currentContractId = uploaded.contract.id;
+        await reviewContractById(uploaded.contract.id);
+      } catch (error) {
+        setContractMsg(`上传失败：${error.message}`, true);
+      } finally {
+        state.contractBusy = false;
+        $("contractUploadBtn").disabled = false;
+      }
+    }
+
+    async function decideContractFinding(findingId, decision, card) {
+      if (!state.currentContractId || state.contractBusy) return;
+      const noteInput = card ? card.querySelector(".finding-note") : null;
+      const note = noteInput ? noteInput.value.trim() : "";
+      if (card) card.querySelectorAll("button[data-decision]").forEach((btn) => { btn.disabled = true; });
+      try {
+        await api(`/api/contracts/${encodeURIComponent(state.currentContractId)}/findings/${encodeURIComponent(findingId)}/decision`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ decision, note: note || null }),
+        });
+        setContractMsg(`已标记为「${DECISION_LABELS[decision] || decision}」。`);
+        await loadContractDetail(state.currentContractId);
+        await loadContracts(state.currentContractId);
+      } catch (error) {
+        setContractMsg(`保存复核结果失败：${error.message}`, true);
+        if (card) card.querySelectorAll("button[data-decision]").forEach((btn) => { btn.disabled = false; });
+      }
+    }
+
+    async function downloadContractReport() {
+      if (!state.currentContractId) return;
+      try {
+        const response = await fetch(`/api/contracts/${encodeURIComponent(state.currentContractId)}/report`, {
+          headers: authHeaders(),
+        });
+        if (response.status === 401) {
+          clearAuth();
+          showLogin("登录已过期，请重新登录");
+          return;
+        }
+        if (!response.ok) {
+          let detail = `导出失败（${response.status}）`;
+          try { const data = await response.json(); if (data.detail) detail = data.detail; } catch (_) {}
+          throw new Error(detail);
+        }
+        const blob = await response.blob();
+        const disposition = response.headers.get("Content-Disposition") || "";
+        const matched = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+        const filename = matched ? decodeURIComponent(matched[1]) : "contract-review-report.md";
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+        setContractMsg(`已导出报告：${filename}`);
+      } catch (error) {
+        setContractMsg(`导出报告失败：${error.message}`, true);
+      }
+    }
+
+    async function deleteCurrentContract() {
+      const detail = state.contractDetail;
+      if (!detail || !detail.contract) return;
+      if (!confirm(`确定删除合同「${detail.contract.filename}」及其审查记录吗？`)) return;
+      try {
+        await api(`/api/contracts/${encodeURIComponent(detail.contract.id)}`, { method: "DELETE" });
+        state.currentContractId = null;
+        state.contractDetail = null;
+        setContractMsg("合同已删除。");
+        await loadContracts();
+      } catch (error) {
+        setContractMsg(`删除失败：${error.message}`, true);
+      }
     }
 
     function appendStreamingPlaceholder() {
@@ -778,7 +1158,14 @@
       } else if (user.role === "admin") {
         deptSelect.value = "general";
       }
+      const contractDept = $("contractDept");
+      if (user.department && Array.from(contractDept.options).some((opt) => opt.value === user.department)) {
+        contractDept.value = user.department;
+      } else if (user.role === "admin") {
+        contractDept.value = "general";
+      }
       $("clsSelect").value = "internal";
+      $("contractCls").value = "internal";
     }
 
     function showApp(user) {
@@ -791,8 +1178,14 @@
     async function initAppData() {
       renderWelcome();
       state.threadId = newThreadId();
+      state.contracts = [];
+      state.currentContractId = null;
+      state.contractDetail = null;
+      renderContractList();
+      updateModeUI();
       try {
         await Promise.all([loadHealth(), loadDocuments(), loadStats()]);
+        if (state.mode === "contract") await loadContracts();
       } catch (error) {
         if (!String(error.message).includes("登录已过期")) {
           $("statusText").textContent = `后端连接失败：${error.message}`;
@@ -897,13 +1290,51 @@
 
       document.querySelectorAll(".mode-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
-          if (state.busy) return;
+          if (state.busy || state.contractBusy) return;
           state.mode = btn.dataset.mode;
           updateModeUI();
-          $("question").focus();
+          if (state.mode === "contract") {
+            loadContracts();
+          } else {
+            $("question").focus();
+          }
         });
       });
       updateModeUI();
+
+      $("contractUploadBtn").addEventListener("click", uploadAndReviewContract);
+      $("contractRefreshBtn").addEventListener("click", () => loadContracts());
+      $("contractList").addEventListener("click", (event) => {
+        const item = event.target.closest("[data-contract-id]");
+        if (item) loadContractDetail(item.dataset.contractId);
+      });
+      $("contractDetail").addEventListener("click", (event) => {
+        const actionBtn = event.target.closest("[data-contract-action]");
+        if (actionBtn) {
+          const action = actionBtn.dataset.contractAction;
+          if (action === "review" && state.currentContractId) reviewContractById(state.currentContractId);
+          else if (action === "report") downloadContractReport();
+          else if (action === "delete") deleteCurrentContract();
+          return;
+        }
+        const clauseLink = event.target.closest("[data-clause-link]");
+        if (clauseLink) {
+          const clauseId = clauseLink.dataset.clauseLink;
+          const target = Array.from($("contractDetail").querySelectorAll(".clause-item")).find((item) => item.dataset.clauseId === clauseId);
+          if (target) {
+            target.open = true;
+            target.classList.add("target");
+            target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            setTimeout(() => target.classList.remove("target"), 1800);
+          }
+          return;
+        }
+        const decisionBtn = event.target.closest("[data-decision]");
+        if (decisionBtn) {
+          const card = decisionBtn.closest(".finding-card");
+          decideContractFinding(decisionBtn.dataset.finding, decisionBtn.dataset.decision, card);
+        }
+      });
 
       $("sendBtn").addEventListener("click", () => ask($("question").value));
       $("question").addEventListener("input", (event) => autoGrow(event.target));

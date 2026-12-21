@@ -1,13 +1,13 @@
-# 当前项目 vs JD 差距分析（v0.5）
+# 当前项目 vs JD 差距分析（v0.6）
 
 > 对照对象：用户提供的「AI 应用开发工程师」JD
-> 项目状态：`mvp/` v0.5（2026-12-17 更新：安全治理 / 多轮 Agent / 流式 / 预算与限流）
-> 当前实测状态（2026-12-17）：DashScope `text-embedding-v4`（1024 维）+ `qwen-plus` 实测；LangGraph 1.3.3 Agent 多轮会话、审批人确认后续跑；**44 个 pytest 通过**；评测 30 题真实与离线均 30/30（hit@1/hit@3 100%，MRR 1.000，`--gate` PASS）；**SSE 流式真实返回 usage（404→179 tokens）**；ACL 在 Qdrant payload filter 与 BM25 两路均生效（含强制向量失败验证）；LLM-as-judge 3 题小样本 1.000（仅供参考）；Git 本地仓库已有提交，CI workflow 已写但**未在 GitHub 实际运行**；Docker / 远程 Qdrant 仍未实测。评测与工单数据仍仅基于 5 篇样例文档与 SQLite 示例工单。
+> 项目状态：`mvp/` v0.6（2026-12-21 更新：新增**合同审核**场景 MVP）
+> 当前实测状态（2026-12-21）：DashScope `text-embedding-v4` + `qwen-plus` 实测；**50 个 pytest 通过**；检索 30 题真实与离线均 30/30；v0.5 的 RBAC/ACL/多轮 Agent/确认续跑/SSE 流式已实测；**v0.6 合同审核**：规则离线评测问题召回 5/8、缺失 2/2、引用 4/4；真实 LLM 评测问题召回 **8/8**、缺失 **2/2**、引用逐字 **19/19**，但规则级额外发现 **8**（对照合同仍报 3 条，存在过度报告）；真实 API 审查一份合成合同约 40.4 秒、13 条发现、引用全部原文逐字命中，人工复核+报告导出通过；CI 未在 GitHub 实际运行，Docker 与远程 Qdrant 未实测。评测仅基于 5 篇样例文档、3 份合成合同与 SQLite 示例工单。
 
 ## 一句话结论
 
-当前项目是一个**结构完整、带测试、可观测、具备最小安全治理闭环的 RAG + LangGraph Agent MVP**：真实模型、混合检索、文档部门/密级 ACL、本地登录/RBAC、工具授权与审批确认、多轮会话与确认续跑、SSE 流式、请求日志/token/费用/反馈/预算/限流都已跑通。
-但距离 JD 的「企业级落地」仍有实质差距：**没有接任何真实业务系统/真实用户/真实语料**；Agent 工具仍是 SQLite mock 且只有 3 个工具；没有输出护栏/红队、无 SSO、无 Langfuse/Ragas 级评测追踪、CI 未在远端跑、Docker 未验证；资格项（学历/经验/完整 PoC→实际使用）仍需个人经历回答。
+当前项目是一个**具备 RAG、LangGraph Agent、安全治理和合同审核场景的完整 MVP**：真实模型、混合检索、部门/密级 ACL、本地登录/RBAC、写入确认、多轮 Agent、SSE 流式、合同条款解析 + 规则库 + LLM 审查 + 逐字引用校验 + 人工复核 + 报告导出均已可运行并有测试。
+但距离 JD 的「企业级实际使用」仍有硬差距：**没有真实业务系统/真实用户/真实合同**；合同规则库为合成演示且 LLM 会过度报告；Agent 工具仍是 SQLite mock；无输出护栏/红队、无 SSO、无 Langfuse/Ragas、CI 未在远端跑、Docker 未验证；资格项仍需个人经历回答。
 
 ## 一、逐项对照
 
@@ -16,7 +16,7 @@
 | JD 要求 | 当前项目 | 判定 | 差距 |
 |---|---|---|---|
 | 基于 LLM 开发智能问答、知识检索 | 真实 `qwen-plus` 单轮 RAG + **SSE 流式**（meta/delta/done、usage、降级、`llm_partial`）+ **多轮 Agent 会话**；带 [n] 引用与引用片段 | 🟢 基本具备 | 无结构化输出/JSON mode 强制；无查询改写；多轮 Agent 上下文只保留最近 4 轮；无 Agent 流式 |
-| 文档生成 / 审核 | 无 | 🔴 缺失 | JD 列举方向之一，作品集至少还需一个生成/审核 PoC |
+| 文档生成 / 审核 | **合同审核模块（v0.6）**：条款解析 + 规则库（10 规则/3 启发式）+ LLM JSON 审查 + 逐字引用校验（伪造丢弃/错条款重定位）+ 缺失条款结构化检测 + 人工接受/驳回 + Markdown 报告 + 审计；真实 `qwen-plus` 实测 + 3 份合成合同评测 | 🟡 部分（MVP 级） | 仅 1 种合同类型（采购/服务）、1 套合成规则库、甲方视角演示；无 DOCX 批注/修订稿/版本对比/条款高亮；真实 LLM 过度报告（对照合同仍 3 条）；无真实法务用户验收 |
 | 研发辅助 / 数据分析 / 流程自动化 | 仅工单查询/创建 demo（SQLite mock） | 🟡 部分 | 无代码库辅助、SQL/图表、真实 BPM/ITSM 流程 |
 | AI Agent | LangGraph `agent ↔ tools`；最大步数/工具次数；LLM 失败降级 RAG；**多轮线程持久化 + 确认后续跑** | 🟡 部分 | 单 Agent、工具 3 个、数据源为 mock；自建线程持久化非官方 checkpointer；无规划/反思/多 Agent |
 | RAG / Embedding / Vector Search | 切块、真实 Embedding、Qdrant、BM25+向量 RRF、阈值、降级、**部门/密级 ACL 召回过滤** | 🟢 已具备（样例级） | 缺 Rerank、Query 改写、版本替换、Docling 复杂解析；阈值只在 5 篇样例校准 |
@@ -48,17 +48,18 @@
 | JD 要求 | 当前项目 | 判定 | 差距 |
 |---|---|---|---|
 | 理解实际工作流程和痛点 | 样例文档为虚构制度；无真实访谈/流程材料 | 🔴 缺失 | 需选定真实或高仿真场景并写流程痛点分析 |
-| PoC → 业务反馈 → 持续迭代 | v0.1→v0.5 技术迭代 + 自测反馈闭环（反馈按钮/日志/评测），但无真实用户反馈 | 🟡 部分 | 无真实用户试用、bad case 归因报告、上线决策与采用指标 |
+| PoC → 业务反馈 → 持续迭代 | v0.1→v0.6 技术迭代（含合同场景从零到一）+ 自测反馈闭环，但无真实法务/业务用户反馈 | 🟡 部分 | 无真实用户试用、bad case 归因报告、上线决策与采用指标 |
 | 从 Demo 走向实际使用 | 本地可运行演示；无真实用户使用 | 🔴 缺失 | JD 明确要求「至少完整参与过一个从 PoC 到实际使用的 AI 项目」；这是最硬差距 |
 
 ### 5. 工程化与持续优化
 
 | JD 要求 | 当前项目 | 判定 | 差距 |
 |---|---|---|---|
-| Python / FastAPI / REST API | FastAPI + REST + 配置/模块拆分；auth/documents/query/stream/agent/confirm/tickets/logs/stats/audit/feedback 接口；44 个测试 | 🟢 已具备（基础） | 同步入库、无任务队列/异步；外部系统仍 mock |
+| Python / FastAPI / REST API | FastAPI + REST + 配置/模块拆分；auth/documents/query/stream/agent/confirm/tickets/contracts/logs/stats/audit/feedback 接口；50 个测试 | 🟢 已具备（基础） | 同步入库/同步审查、无任务队列/异步；外部系统仍 mock |
+| 合同审核工程化 | 合同 ACL 复用、人工复核审计、Markdown 报告、`run_contract_eval.py` 双模式评测（规则/LLM）、3 份合成样例 | 🟡 部分 | 无真实合同语料/金标，误报率未人工标注；无 DOCX 批注导出/版本对比；无扫描件解析 |
 | Git | 本地仓库 `main`，多次提交；`.env`/`data`/`.venv` 忽略 | 🟡 部分 | 无远端、无 PR/分支协作历史 |
 | Docker | Dockerfile / compose / `.dockerignore` 已有 | 🟡 部分 | 本机无 Docker，**未构建运行验证**；compose 无独立 Qdrant/PG/Redis |
-| 测试 | 44 个 pytest 通过：解析/切块/检索/Embedding/HTTP stub/观测/Agent/安全（401/RBAC/ACL/注入/限流/预算/审批/工单 ACL）/多轮线程/确认续跑/SSE | 🟢 基本 | 无真实外部系统集成测试、无并发/负载/性能测试 |
+| 测试 | 50 个 pytest 通过：解析/切块/检索/Embedding/HTTP stub/观测/Agent/安全（401/RBAC/ACL/注入/限流/预算/审批/工单 ACL）/多轮/确认续跑/SSE/**合同**（条款分段、引用定位、规则缺失、LLM 发现校验、伪造引用丢弃、错条款重定位、复核、报告、合同 ACL） | 🟢 基本 | 无真实外部系统/真实合同测试、无并发/负载/性能测试 |
 | 部署 / CI/CD | `.github/workflows/ci.yml`：pytest → seed → 离线 `run_eval --gate`；本地等价命令已跑通 | 🟡 部分 | **未 push 到 GitHub 实际运行**；无部署脚本/镜像验证 |
 | 监控 | `query_logs` 延迟 avg/p50/p95、模式/状态、tokens、费用估算、warning、反馈、今日用量；`/api/stats`、`/api/logs` | 🟡 部分 | 无 Langfuse/OTel、看板、告警；无日志保留/脱敏；无完整检索 chunk 留痕 |
 | 成本 / 性能 | Chat/Agent token + 可配置单价估算；**每日请求/费用预算守卫**；进程内限流；SSE 降低首字等待 | 🟡 部分 | Embedding token 未计费；单价默认 0；限流不跨进程；无缓存/LiteLLM/负载测试/告警 |
@@ -119,7 +120,8 @@ CI 未在 GitHub 真跑、Docker 未实测、无 Langfuse/OTel、无告警、日
 
 ## 四、诚实边界
 
-- 本文不把「写了但未实测」算成已具备：DashScope Embedding/LLM、LangGraph Agent、流式、ACL（含强制 Embedding 失败走 BM25）、确认续跑均已用真实服务或测试验证，但**仅覆盖 5 篇样例语料与 SQLite 示例工单**；**GitHub Actions 未在远端实际运行、Docker 与远程 Qdrant 未实测**；Rerank、Ragas/DeepEval、Langfuse、真实系统集成尚未实现。
+- 本文不把「写了但未实测」算成已具备：DashScope Embedding/LLM、LangGraph Agent、流式、ACL、确认续跑、合同审查（真实 qwen-plus 端到端）均已用真实服务或测试验证，但**仅覆盖 5 篇样例语料、3 份合成合同与 SQLite 示例工单**；**GitHub Actions 未在远端实际运行、Docker、远程 Qdrant 未实测**；Rerank、Ragas/DeepEval、Langfuse、真实系统集成尚未实现。
+- v0.6 合同审核规则库为合成演示用规则（10 条 + 3 启发式），未经法务审核；评测仅 3 份合成合同：问题召回 8/8、缺失 2/2、引用逐字 19/19，**但规则级额外发现 8 条（对照合同仍报 3 条），存在过度报告**；结论仅作初审辅助，不构成法律意见，不能代表真实合同审查质量或 Precision。
 - v0.5 的认证/授权是本地演示实现（PBKDF2 + SQLite 会话 + 三角色 + 部门/密级 ACL），不是企业级 IAM；演示账号密码公开，上线前需关闭种子并改密。
 - Prompt 注入防护是启发式模式匹配 + Prompt 约束，**可被绕过**，不能作为完整安全方案。
 - 30/30 只说明样例链路没坏；LLM-as-judge 仅 3 题小样本；阈值 0.55/2.5 与门禁阈值均为样例设定；费用估算默认单价 0，不代表真实账单。

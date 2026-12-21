@@ -1,10 +1,10 @@
-# 企业知识库助手 MVP（v0.5）
+# 企业知识库、Agent 与合同审核 MVP（v0.6）
 
-一个可离线运行、也能接真实模型的企业知识库与 Agent 应用：
+一个可离线运行、也能接真实模型的企业 AI 应用：
 上传 TXT / Markdown / PDF / DOCX → 解析切块 → Embedding → **Qdrant 向量 + SQLite** → **BM25 + 向量混合检索（RRF）** → 带引用回答；
-在此之上提供 **LangGraph Agent**（知识检索 / 查工单 / 创建工单，写操作必须由审批人确认并可在确认后继续会话），以及 **v0.5 安全与治理**：本地登录 + RBAC、文档部门/密级级联过滤（Qdrant payload filter 与 BM25 语料同时生效）、工具级授权、Prompt 注入筛查、限流、每日预算守卫、多轮会话、SSE 流式回答。
+在此之上提供 **LangGraph Agent**（知识检索 / 查工单 / 创建工单，写操作必须由审批人确认并可在确认后继续会话）、**v0.5 安全与治理**（本地登录 + RBAC、部门/密级 ACL、工具级授权、注入筛查、限流、每日预算、多轮会话、SSE 流式），以及 **v0.6 合同审核主场景**（条款解析、审查规则库 + 启发式 + LLM、逐字引用校验、缺失条款检测、人工复核、报告导出）。
 
-> 学习型项目，不是生产系统。已实测与未实测的边界都写在「当前限制」里。
+> 学习型项目，不是生产系统，也不提供法律意见。已实测与未实测的边界都写在「当前限制」里。
 > 当前工作区的 `mvp/.env` 已配置 DashScope（`text-embedding-v4` + `qwen-plus`），该文件已 gitignore；没有 Key 时会自动回退到 `local_hash` 演示向量与离线片段回答。
 
 ## 现在能做什么
@@ -19,6 +19,23 @@
 - 混合检索：BM25（章节标题加权）+ Qdrant 余弦 → RRF；向量阈值 + BM25 阈值过滤；Embedding/Qdrant 失败自动降级 BM25 并返回 `warning`
 - 离线片段回答 / OpenAI 兼容 LLM 回答，LLM 失败自动降级
 - 30 题检索评测（hit@1 / hit@3 / MRR）+ 门禁参数 `--gate`；可选 LLM-as-judge 答案评测脚本
+
+### 合同审核（v0.6，新增主场景）
+
+- **范围**：中国大陆企业**中文采购 / 服务合同**，默认**甲方视角**（可选乙方视角）；支持 TXT / MD / PDF / DOCX；先提供 1 套规则库 `playbooks/purchase_service.json`（10 条规则 + 3 条启发式）
+- **条款级解析**（`app/contracts.py`）：识别 `第X条` / `附件X`（Markdown 标题前缀也可），保留 `clause_id`、原文内容、页码、字符起止偏移；无编号时降级为 `1.` 标题或整文单一事项（`parse_mode` 标明）；首部当事人单列为 `首部`
+- **审查流程**：
+  1. **结构化缺失检测（不依赖 LLM）**：规则库里 `required` 规则的 `presence_any` / `presence_all` 关键词未覆盖时直接生成“缺少某类条款”发现（`source=deterministic`, `category=missing`, 无引用）；
+  2. **启发式风险规则**：可配置正则 + 阈值，例如预付款比例 > 30%、境外仲裁/境外法律、无限责任/不设上限；
+  3. **LLM + 规则库审查**：把条款清单 + 规则库交给 `qwen-plus`，要求输出 JSON `summary + findings`；**每条 LLM 发现必须带原文逐字引用与条款号**，服务端按忽略空白差异的方式在合同中定位并回填**合同原文的精确切片**（不是采信模型返回的字符串）；找不到引用/规则不存在/重复的发现会被丢弃并计数（`dropped_unverified`、`dropped_invalid`）；引用落在别的条款时自动纠正条款号
+- **输出结构**：`contract_reviews` + `contract_findings`，每条发现含 `rule_id / rule_title / severity(high|medium|low) / category / clause_id / quote / issue / suggestion / confidence / source(deterministic|heuristic|llm)`
+- **人工复核**：每条发现可标记 `accepted` / `rejected` / `pending`，可填复核备注，记录复核人与时间；所有复核动作写审计
+- **报告导出**：`GET /api/contracts/{id}/report` 返回 Markdown 报告（基本信息、总体结论、风险统计、逐条发现与原文引用、复核状态、免责声明），带下载文件名
+- **权限**：合同沿用部门/密级 ACL（非管理员只能看 `general` + 本部门且密级 ≤ clearance；上传校验同文档；删除仅上传者/管理员）；越权查看/删除返回 403 并写审计；审查记录写入 `query_logs`（`kind=contract_review`，token/耗时/费用/模式进入 `/api/stats`）
+- **离线降级**：未配置 LLM 时只执行缺失条款检查 + 启发式规则（`mode=rules_only`，界面与结果带 warning）；LLM 调用失败时保留结构化结果并标记 `partial`
+- **界面**：新增「合同审核」模式：上传（文件 + 合同类型/立场/部门/密级）、合同列表、审查/重新审查、风险卡片（按高/中/低排序）、点击定位原文条款、人工接受/驳回/重置 + 备注、导出报告、删除
+- **合成样例与评测**：`sample_contracts/` 3 份合成合同（含风险、缺条款、较完整对照）；`eval/contract_cases.json` + `scripts/run_contract_eval.py` 计算问题规则召回、缺失条款召回、规则级额外发现、引用逐字校验率
+- **明确边界**：审查结论是初审辅助，不构成法律意见；规则库为演示用，需要法务审核与版本管理；LLM 存在过度报告（见实测记录），必须人工复核
 
 ### LangGraph Agent（v0.4 → v0.5）
 
@@ -76,7 +93,7 @@
 
 ### 通用
 
-- FastAPI + Swagger `/docs`，**44 个 pytest 测试**，原生 HTML/CSS/JS 单页界面（无外部 CDN）
+- FastAPI + Swagger `/docs`，**50 个 pytest 测试**，原生 HTML/CSS/JS 单页界面（无外部 CDN）
 - `start_mvp.bat`：Windows 双击常驻启动 8001 端口
 
 ## 架构
@@ -97,9 +114,14 @@ FastAPI（app/main.py：current_user / ops_user / approver_user 依赖 + RateLim
    │    ├─ tools 节点：search_knowledge / get_ticket / create_ticket（写操作只建 pending）
    │    ├─ agent_threads：多轮消息、引用、pending → 确认后续跑
    │    └─ resume_after_confirmation：把审批结果写回线程并继续图
+   ├─ contracts.py（v0.6 合同审核）
+   │    ├─ segment_clauses：条款清单 + 字符偏移；deterministic_missing / heuristic_findings
+   │    ├─ run_contract_review：规则库 + LLM JSON + 逐字引用校验/重定位/丢弃计数
+   │    └─ decide_finding / build_report_markdown
    ├─ observability.py → store.query_logs / usage_since / query_stats
    └─ store.py：users / sessions / documents(chunks) / meta / tickets / pending_actions /
-                agent_threads / audit_log / query_logs
+                agent_threads / audit_log / query_logs / contracts(contract_clauses,
+                contract_reviews, contract_findings)
 ```
 
 写操作路径：`create_ticket` 只生成 `pending_actions`（带 `thread_id` / `tool_call_id`）→ approver/admin 调用 `/api/agent/confirm` → 同一 SQLite 事务内创建工单、更新确认状态、写审计 → `resume_after_confirmation` 将结果写回线程并继续 Agent 生成总结。
@@ -120,7 +142,9 @@ python -m venv .venv
 
 **打不开时**：后台启动的 uvicorn 可能在空闲/会话切换后被回收，不是代码问题。双击 `mvp/start_mvp.bat`（保持窗口）或重新执行 `uvicorn` 命令。本地嵌入式 Qdrant 同一数据目录同一时间只允许一个进程打开：不要在服务运行时同时跑 `seed_samples.py` / `reindex.py`，多 worker 请改用远程 Qdrant。
 
-已有 v0.4/v0.4.1 数据库启动时会自动迁移：`documents` 增加 `department/classification/uploaded_by`（旧文档默认 `general/internal/system`），`tickets` 增加 `department`（默认 `engineering`），`pending_actions` 增加 `thread_id/tool_call_id`；检测到 payload 结构版本变化会自动重建 Qdrant payload。
+已有 v0.4/v0.4.1 数据库启动时会自动迁移：`documents` 增加 `department/classification/uploaded_by`（旧文档默认 `general/internal/system`），`tickets` 增加 `department`（默认 `engineering`），`pending_actions` 增加 `thread_id/tool_call_id`；检测到 payload 结构版本变化会自动重建 Qdrant payload。v0.6 新增合同相关表（`contracts/contract_clauses/contract_reviews/contract_findings`），启动时 `CREATE TABLE IF NOT EXISTS` 自动创建。
+
+进入页面后可在右上切换 **Agent 助手 / 知识库问答 / 合同审核**。合同审核里默认立场为甲方视角、合同类型为采购/服务合同；仓库自带合成样例 `sample_contracts/software_procurement_risky.md`，上传后可点击「开始审查」体验（真实 LLM 约 40 秒）。**合成样例已有一份审查结果保存在本地演示库**（`bob` 作为 HR 看不到，`alice/approver/admin` 可访问），可删除或继续复核。
 
 ## 配置
 
@@ -151,10 +175,11 @@ v0.5 新增可选项（均见 `.env.example`）：
 | `MVP_RATE_LIMIT_PER_MINUTE` | `120` | 每用户（匿名按 IP）每分钟请求上限；0 关闭 |
 | `MVP_DAILY_REQUEST_LIMIT` | `0` | 每日请求上限（UTC 日）；0 不限 |
 | `MVP_DAILY_COST_LIMIT` | `0` | 每日费用上限；0 不限，需配置单价才有意义 |
+| `MVP_CONTRACT_MAX_CHARS` | `24000` | 单次合同审查送入 LLM 的最大字符数，超出时只审前面的条款并给 warning |
 
 注意：
 - 阈值 `0.55 / 2.5` 只在 5 篇样例文档 + `text-embedding-v4` 上校准，**换真实语料必须重标**。
-- Prompt 版本：当前 `2026-12-17.r1`；修改措辞后请 bump `app/prompts.py` 或设置 `MVP_PROMPT_VERSION`。
+- Prompt 版本：当前 `2026-12-21.r1`（含合同审查 Prompt；修改措辞后请 bump `app/prompts.py` 或设置 `MVP_PROMPT_VERSION`）。
 - Agent：`MVP_AGENT_MAX_STEPS=6`、`MVP_AGENT_MAX_TOOL_CALLS=8`、`MVP_PENDING_TTL_SECONDS=600`。
 - 费用估算默认单价 0，不内置任何可能过时的定价。
 
@@ -195,25 +220,51 @@ curl -X POST "$BASE/api/agent/confirm" -H "Authorization: Bearer $APPROVER_TOKEN
 curl "$BASE/api/stats" -H "Authorization: Bearer $APPROVER_TOKEN"
 curl "$BASE/api/logs?limit=20" -H "Authorization: Bearer $APPROVER_TOKEN"
 curl "$BASE/api/audit?limit=20" -H "Authorization: Bearer $APPROVER_TOKEN"
+
+# 合同审核（v0.6）：上传 → 审查 → 人工复核 → 导出报告
+curl -X POST "$BASE/api/contracts" -H "Authorization: Bearer $TOKEN" \
+  -F "file=@sample_contracts/software_procurement_risky.md" \
+  -F "contract_type=purchase_service" -F "stance=party_a" \
+  -F "department=engineering" -F "classification=internal"
+curl -X POST "$BASE/api/contracts/<contract_id>/review" -H "Authorization: Bearer $TOKEN"
+curl "$BASE/api/contracts/<contract_id>" -H "Authorization: Bearer $TOKEN"
+curl -X POST "$BASE/api/contracts/<contract_id>/findings/<finding_id>/decision" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"decision":"accepted","note":"法务复核：需谈判修改"}'
+curl -OJ "$BASE/api/contracts/<contract_id>/report" -H "Authorization: Bearer $TOKEN"
+curl -X DELETE "$BASE/api/contracts/<contract_id>" -H "Authorization: Bearer $TOKEN"
 ```
+
+合同审查接口返回：`contract`（元数据）、`clauses`（条款清单）、`review`（批次、模式 `llm_plus_rules|rules_only`、状态、summary、tokens、`dropped_unverified`、warning）、`findings`（发现列表，含 `rule_id/severity/clause_id/quote/issue/suggestion/source/decision`）；决策接口返回更新后的 finding；报告为 `text/markdown` 附件。
 
 ## 测试与评测
 
 ```bash
 cd mvp
-.venv\Scripts\python -m pytest -q                       # 44 passed
+.venv\Scripts\python -m pytest -q                       # 50 passed
 .venv\Scripts\python scripts\run_eval.py --top-k 3 --gate \
   --min-hit1 0.85 --min-hitk 0.95 --min-mrr 0.90       # 真实 Embedding：30/30 GATE PASS
+
+# 合同审核评测（3 份合成合同；真实 LLM 约 1–2 分钟；--rules-only 可离线只跑规则）
+.venv\Scripts\python scripts\run_contract_eval.py --rules-only
+.venv\Scripts\python scripts\run_contract_eval.py
 
 # 可选：LLM-as-judge 答案评测（用真实模型，样本少时结果仅供参考）
 .venv\Scripts\python scripts\run_answer_eval.py --limit 5
 ```
 
-测试覆盖：解析/切块/检索/Embedding/HTTP stub 端到端、可观测性（日志/token 成本/反馈/stats/prompt 版本）、Agent（工具/确认/幂等/过期/限额/降级）、v0.5 安全（登录/401/RBAC/上传与列表/删除 ACL/Qdrant+BM25 双路越权检索/注入拦截/限流/每日预算/审批角色/工单 ACL）以及 v0.5 多轮线程/他人会话 403/确认后续跑/SSE 流式（离线与 LLM 路径）。
+测试覆盖：解析/切块/检索/Embedding/HTTP stub 端到端、可观测性、Agent（工具/确认/幂等/过期/限额/降级）、v0.5 安全（登录/401/RBAC/ACL/注入/限流/预算/审批/工单 ACL/多轮/确认后续跑/SSE），以及 **v0.6 合同审核**（条款分段与偏移、引用逐字定位、规则缺失检测、启发式、LLM 发现校验/伪造引用丢弃/错条款号自动重定位、人工复核、报告导出、合同 ACL）。
 
-CI 等价离线命令（无 Key，`local_hash`）已在本地跑通：`pytest` 44 passed、`seed_samples`、`run_eval --gate` 30/30 PASS。
+CI 等价离线命令（无 Key，`local_hash`）已在本地跑通；v0.6 后全量测试为 **50 passed**（CI workflow 仍只跑原有 pytest + `run_eval --gate`，未纳入合同评测）。
 
-### 实测记录（2026-12-17，DashScope `text-embedding-v4` + `qwen-plus`）
+### 实测记录（2026-12-21，合同审核 v0.6，DashScope `qwen-plus`）
+
+- **规则离线评测**（`--rules-only`，3 份合成合同）：问题规则召回 **5/8（62.5%）**、缺失条款召回 **2/2（100%）**、规则级额外发现 **0**、引用逐字校验 **4/4**；无 LLM 时只覆盖缺失检测与 3 条启发式
+- **真实 LLM 评测**（`qwen-plus`，3 份合同）：问题规则召回 **8/8（100%）**、缺失条款召回 **2/2（100%）**、引用逐字校验 **19/19（100%）**；**规则级额外发现 8**（LLM 在无风险对照合同上仍报 3 条 — 2 高分 1 中分，包含可选加固建议/更严格解读，说明存在过度报告，必须人工复核）；LLM 还曾在“缺失条款”场景尝试编造引用（被丢弃计数，最终结果为 0 条未验证引用通过）
+- **真实 API 全链路**：上传 `software_procurement_risky.md`（11 条：首部 + 第一条…第十条）→ `POST /api/contracts/{id}/review` 约 **40.4 秒**，tokens **3916→1787**，返回 **13 条发现**（规则集合 R03/R04/R05/R06/R07/R08/R09/R10，含 4 条启发式 + 9 条 LLM），**所有非空引用均在对应条款原文中逐字命中**；人工接受一条发现写入备注；导出 Markdown 报告 **10,944 字节**且含免责声明与复核备注；`bob`（HR）列表为空、访问详情 **403**（写审计 `contract_view forbidden`）；`approver` 可读与导出；`query_logs` 记录 `kind=contract_review, mode=llm_plus_rules, status=completed`
+- **当前本地演示库**：保留该合成合同及其审查结果（`ct_16656f5f716c`，alice 上传/engineering/internal），便于直接打开界面查看；可随时删除
+
+### 实测记录（2026-12-17，合同审核前的基础 RAG/Agent v0.5，DashScope `text-embedding-v4` + `qwen-plus`）
 
 - **检索评测**：真实 Embedding 30/30（hit@1/hit@3 100%，MRR 1.000，GATE PASS）；离线 `local_hash` 同样 30/30
 - **SSE 流式（真实 qwen-plus）**：`meta` 1、`delta` 36、`done` 1；`mode=llm`、`input_tokens=404 → output_tokens=179`、`done.latency_ms=4884.7`、总墙钟约 4.97s、引用 3 条
@@ -236,7 +287,8 @@ CI 等价离线命令（无 Key，`local_hash`）已在本地跑通：`pytest` 4
 ```text
 mvp/
 ├─ app/
-│  ├─ main.py            # 路由：auth / documents / query(+stream) / agent(+confirm) / tickets / logs / stats / audit
+│  ├─ main.py            # 路由：auth / documents / query(+stream) / agent(+confirm) / tickets / contracts / logs / stats / audit
+│  ├─ contracts.py       # v0.6 合同：条款解析、引用定位、规则缺失/启发式/LLM 校验、复核决策、报告
 │  ├─ security.py        # PBKDF2、会话、RBAC、user_acl、上传/查看/删除/工单/确认权限
 │  ├─ guardrails.py      # 输入 Prompt 注入启发式筛查
 │  ├─ rate_limit.py      # 进程内滑动窗口限流
@@ -251,11 +303,14 @@ mvp/
 │  ├─ generation.py      # LLM / 流式 SSE 解析 / 离线片段降级
 │  ├─ agent_service.py   # LangGraph Agent、3 工具、线程持久化、确认续跑
 │  ├─ observability.py   # 请求日志 / token 成本 / 预算 / 反馈 / stats
-│  ├─ store.py           # users/sessions/documents/chunks/meta/tickets/pending_actions/agent_threads/audit/query_logs
-│  └─ static/index.html  # 登录、上传（部门/密级）、Agent/RAG、多轮、流式、确认卡片、指标、反馈
+│  ├─ store.py           # users/sessions/documents/chunks/meta/tickets/pending_actions/agent_threads/audit/query_logs/contracts*
+│  └─ static/index.html  # 登录、上传、Agent/RAG、合同审核（上传/条款/发现/复核/报告）
+├─ playbooks/purchase_service.json  # v0.6 合同审查规则库（10 条规则 + 3 条启发式）
+├─ sample_contracts/     # 3 份合成合同（含风险 / 缺条款 / 较完整对照）
 ├─ eval/questions.json   # 30 条检索评测问题
-├─ scripts/              # seed_samples.py / run_eval.py / run_answer_eval.py / reindex.py
-├─ tests/                # 44 个 pytest（含 test_security.py / test_v05_agent_stream.py）
+├─ eval/contract_cases.json  # 合同审核评测样例与期望规则
+├─ scripts/              # seed_samples.py / run_eval.py / run_answer_eval.py / run_contract_eval.py / reindex.py
+├─ tests/                # 50 个 pytest（含 test_security.py / test_v05_agent_stream.py / test_contracts.py）
 ├─ .github/workflows/ci.yml  # pytest + 离线评测门禁（未在 GitHub 实际运行）
 ├─ .dockerignore / .gitignore
 ├─ requirements.txt      # fastapi / uvicorn / pypdf / httpx / qdrant-client / langgraph / pytest
@@ -278,11 +333,16 @@ mvp/
 | 流式仅做 RAG | 先把 SSE、usage 统计与前端流式渲染跑通 | Agent 仍是同步响应；未做取消/断点续传与 token 级工具流 |
 | 请求日志/反馈/审计存 SQLite | 零依赖记录延迟、token、费用、轨迹便于回归 | 非不可篡改/集中日志，无保留轮转与 PII 脱敏；`query_logs.question` 原文最多 500 字 |
 | 单价默认 0、通过环境变量配置 | 避免内置过时价格误导 | 默认 `estimated_cost=0`，需按合同价填写才可比较费用 |
+| 合同规则 = 结构化库 + 启发式 + LLM，引用必须原文逐字命中 | 缺失条款不能靠检索证明“没有”；LLM 结论必须绑定可核对的原条款，避免编造 | 规则库是演示/合成起点，需法务维护与版本治理；启发式只覆盖少数明确模式；LLM 仍会过度报告 |
+| 合同人工复核为单级接受/驳回/备注 | 明确“AI 初审 + 人工裁决”责任边界；不自动改合同、不自动签署 | 无多级审批、批注写入 DOCX 修订痕迹、修订版生成/版本对比；报告仅 Markdown |
 | 30 题合成评测 + `--gate` | 可执行门槛防止检索回退，CI 可离线运行 | 仍是 5 篇样例上的合成题，阈值/门禁不能代表真实语料 |
 | `local_hash` 作为无 Key 降级 | 离线/CI 可跑测试，不依赖外部 API | 非语义向量，不能代表真实检索效果 |
 
 ## 当前限制（诚实说明）
 
+- **合同审核是单类型/单法域的 MVP 原型**：只做了 `purchase_service`（采购/服务合同，中国大陆，规则库 `2026-12-21.r1`），未覆盖 NDA/劳动/租赁/SaaS 等类型；规则库是合成演示规则，未经法务审核；不构成法律意见，不能替代律师。
+- **合同审核的已知质量边界**：真实 LLM 评测（3 份合成合同）问题召回 8/8、缺失召回 2/2、引用逐字 19/19，但**规则级额外发现 8 条**（对照合同上仍报 3 条），说明 qwen-plus 会过度报告/把可选加固当风险；样本极小且为合成，不能代表真实合同；LLM 可能漏掉复杂法律风险，必须人工逐条复核。
+- **合同能力限制**：条款解析是规则式（`第X条`/`附件X`/`1.`），对无编号段落、嵌套子条、复杂表格、扫描 PDF/OCR 支持弱（PDF 仍仅文本抽取）；PDF 的条款页码能记录但未做高亮偏移渲染；未做版本对比/修订痕迹/导出 DOCX（仅 Markdown 报告）；不支持多合同批量对比；审查输入超 `MVP_CONTRACT_MAX_CHARS` 会截断并提示；规则库热更新/版本回滚未做；合同上传未做病毒扫描/DRM；复核角色未要求审批人（当前有访问权限的成员均可标记，仅写审计），不满足正式法务双人复核。
 - **身份与权限是本地演示实现**：无 SSO/OIDC/MFA、无密码修改/重置、无 API Key 轮换接口；演示账号密码写在本文档与登录页，**上线前必须关闭 `MVP_SEED_DEMO_USERS` 并改密**。仅按「部门 + 密级」做单租户 ACL，没有多租户隔离、字段级脱敏或临时授权。
 - **安全护栏有限**：`guardrails.py` 是模式匹配启发式，只能拦截常见直接注入；间接注入（文档藏指令）、编码绕过、多语言改写未系统覆盖；没有输出内容审核、PII 脱敏、红队评测或模型护栏。文档上传后的恶意内容仍依赖 Prompt 约束与引用核查。
 - **Agent 仍是 Mock 工具 + 单 Agent**：`tickets` 是 SQLite 示例数据，未接真实工单/ITSM/知识库/MCP；`agent_threads` 自建持久化而非 LangGraph 官方 checkpointer，保留最近 4 轮，无并发冲突处理与分支；工具只有 3 个，写工具只有 `create_ticket`；确认续跑只发生在确认接口同步请求内。
@@ -298,10 +358,11 @@ mvp/
 
 ## 下一步
 
-- 接真实系统：工单/ITSM/知识库 API 或 MCP（替换 SQLite mock），用本地 stub 服务做契约测试，再上真实测试环境
-- 深化 RAG：Rerank、Query 改写、Docling 复杂解析、文档版本替换；每项用评测对比证明收益
-- 治理进阶：OIDC/SSO、审批链、输出护栏与红队测试、日志脱敏与保留策略、集中审计
-- 工程化：push 到 GitHub 让 Actions 真跑；实测 Docker Compose（含 Qdrant）；接 Langfuse/OTel 与 Ragas/DeepEval；预算告警
-- 真实试点：用真实（脱敏）企业文档与 3–5 位用户试用，重标阈值/扩评测集并记录 bad case 与采用指标
+- **合同审核深化**：接入真实脱敏合同与法务共审规则库（多合同类型/乙方视角）、标出精确条款级高亮、导出带批注的 DOCX/PDF、修订前后版本对比、复核权限收紧为法务/审批人、把合同评测扩到 20–30 份并做人工标注精度（Precision/Recall）
+- **合同场景真实试点**：找法务/采购/业务 3–5 位真实用户试用，记录 bad case 与采纳率，重新校准规则库和 Prompt，避免过度报告
+- 接真实系统：工单/ITSM/知识库 API 或 MCP（替换 SQLite mock），用本地 stub 服务做契约测试，再上真实测试环境；可把合同审查结果写入法务工单（人工确认）
+- 深化 RAG：Rerank、Query 改写、Docling 复杂解析（扫描件/表格）、文档版本替换；每项用评测对比证明收益
+- 治理进阶：OIDC/SSO、审批链、输出护栏与红队测试、日志脱敏与保留策略、集中审计、合同 PII 脱敏
+- 工程化：push 到 GitHub 让 Actions 真跑（加入合同测试/评测门禁）；实测 Docker Compose（含 Qdrant）；接 Langfuse/OTel 与 Ragas/DeepEval；预算告警
 
 详见 `ROADMAP.md` 与 `JD-GAP-ANALYSIS.md`。

@@ -87,11 +87,27 @@
 - [ ] Docker Compose 一键起（API + Qdrant + PostgreSQL/pgvector + Redis）；部署与备份说明
 - 参考：`full-stack-fastapi-template`、`azure-search-openai-demo`、`ragflow`
 
-## v0.6 场景 PoC 与作品集
+## v0.6 场景 PoC 与作品集（合同审核 MVP 已完成骨架，2026-12-21）
 
-从下面选 **1 个** 做深，接入 3–5 位真实用户并收集反馈：
+已完成（合成样例 + 规则库 + LLM 实测，尚未接入真实用户/真实合同）：
+- [x] 选定 **合同审核（采购/服务合同，甲方视角）** 作为首个业务场景模块，与原有 RAG/Agent 并存
+- [x] 条款级解析：`第X条`/`附件X` 标题识别 + 首部 + 字符偏移；无编号降级整文（`app/contracts.py`）
+- [x] 规则库 `playbooks/purchase_service.json`（10 条规则 + 3 条启发式，版本化）；结构化缺失条款检测（不依赖 LLM）
+- [x] LLM 规则审查（JSON 输出）；**逐字引用校验**（引用必须在原文中精确定位并回填原文切片，伪造引用丢弃/错条款自动重定位）
+- [x] 人工复核（待复核/接受/驳回 + 备注 + 审计）、Markdown 审查报告导出、合同部门/密级 ACL、审查请求写入 query_logs
+- [x] 3 份合成合同 + `eval/contract_cases.json` + `scripts/run_contract_eval.py`（规则离线/真实 LLM 两种模式、--gate）
+- [x] 界面「合同审核」模式：上传/选择类型立场/审查、风险清单、定位原文条款、人工复核、导出报告
 
-- 文档生成 / 审核：周报、需求评审意见、合规检查清单（参考 `gpt-researcher` / `open_deep_research`）
+仍待（从 PoC 走向实际使用）：
+- [ ] 接入真实脱敏合同与法务共建规则库（多合同类型、乙方视角、规则版本审签）
+- [ ] 3–5 位真实法务/采购/业务用户试用，记录 bad case、误报/漏报、采纳率与采用指标（**没有真实数据不要编**）
+- [ ] 导出带批注的 DOCX/修订稿、版本对比、条款高亮定位（偏移→前端渲染）、复核权限收紧为法务/审批人
+- [ ] 合同评测扩到 20–30 份并人工标注 Precision/Recall；调查并降低 LLM 过度报告（当前对照合同仍报 3 条）
+- [ ] 扫描件/复杂表格解析（Docling/MinerU）、合同 PII 脱敏、私有化模型/数据合规方案
+
+其它可选场景（尚未做）：
+
+- 文档生成 / 审核：周报、需求评审意见、合规检查清单（参考 `gpt-researcher` / `open_deep_research`；合同审核已单独起头）
 - 数据分析：自然语言查业务库 + SQL 校验 + 图表（参考 `WrenAI` / `vanna`）
 - 研发辅助：代码库问答、issue 摘要、测试用例草稿（参考 `aider` / `OpenHands`）
 - 流程自动化：把工单/审批流程接到 Agent（参考 `n8n`）

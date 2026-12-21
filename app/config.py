@@ -100,6 +100,8 @@ class Settings:
     agent_max_steps: int = 6
     agent_max_tool_calls: int = 8
     pending_ttl_seconds: int = 600
+    # contract review (v0.6)
+    contract_max_chars: int = 24000
     # observability / cost accounting (prices are per 1M tokens; 0 = not priced)
     llm_price_input_per_1m: float = 0.0
     llm_price_output_per_1m: float = 0.0
@@ -168,6 +170,7 @@ class Settings:
             agent_max_steps=max(1, min(12, _env_int("MVP_AGENT_MAX_STEPS", 6))),
             agent_max_tool_calls=max(1, min(20, _env_int("MVP_AGENT_MAX_TOOL_CALLS", 8))),
             pending_ttl_seconds=max(30, _env_int("MVP_PENDING_TTL_SECONDS", 600)),
+            contract_max_chars=max(2000, _env_int("MVP_CONTRACT_MAX_CHARS", 24000)),
             llm_price_input_per_1m=max(0.0, _env_float("MVP_LLM_PRICE_INPUT_PER_1M", 0.0)),
             llm_price_output_per_1m=max(0.0, _env_float("MVP_LLM_PRICE_OUTPUT_PER_1M", 0.0)),
             cost_currency=os.getenv("MVP_COST_CURRENCY", "CNY").strip() or "CNY",
