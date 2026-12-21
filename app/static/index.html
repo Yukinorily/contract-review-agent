@@ -1,0 +1,1381 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>企业知识库助手 · MVP</title>
+  <style>
+    :root {
+      --bg: #f4f5f7;
+      --panel: #ffffff;
+      --border: #e3e6ea;
+      --text: #1f2329;
+      --muted: #6b7280;
+      --soft: #f7f8fa;
+      --brand: #2456d6;
+      --brand-soft: #eef2ff;
+      --ok: #1a7f4b;
+      --ok-soft: #e9f6ef;
+      --warn: #9a5b00;
+      --warn-soft: #fff5e0;
+      --danger: #b42318;
+      --danger-soft: #fdecea;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.6;
+    }
+    button, input, textarea { font: inherit; }
+    .app { max-width: 1240px; margin: 0 auto; padding: 20px; height: 100vh; display: flex; flex-direction: column; gap: 14px; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .logo { width: 34px; height: 34px; border-radius: 9px; background: var(--brand); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 15px; }
+    h1 { font-size: 17px; margin: 0; font-weight: 500; }
+    .subtitle { font-size: 12px; color: var(--muted); }
+    .status { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--panel); color: var(--muted); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }
+    .status.llm .dot { background: var(--ok); }
+    .status.offline .dot { background: #d97706; }
+    .layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 320px 1fr; gap: 14px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); }
+    .sidebar { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+    .upload-card { padding: 14px; }
+    .section-title { font-size: 13px; font-weight: 500; margin: 0 0 8px; }
+    .hint { font-size: 12px; color: var(--muted); margin: 0 0 10px; }
+    .dropzone { border: 1px dashed #c7ccd4; border-radius: 10px; padding: 16px 12px; text-align: center; background: var(--soft); transition: border-color .15s, background .15s; cursor: pointer; }
+    .dropzone.drag { border-color: var(--brand); background: var(--brand-soft); }
+    .dropzone strong { display: block; font-weight: 500; margin-bottom: 2px; }
+    .dropzone span { font-size: 12px; color: var(--muted); }
+    .dropzone input { display: none; }
+    .file-name { font-size: 12px; color: var(--muted); margin-top: 8px; min-height: 18px; word-break: break-all; }
+    .btn { border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; background: var(--brand); color: #fff; font-weight: 500; }
+    .btn:disabled { opacity: .55; cursor: not-allowed; }
+    .btn.ghost { background: var(--soft); color: var(--text); border: 1px solid var(--border); font-weight: 400; }
+    .btn.small { padding: 4px 9px; font-size: 12px; }
+    .upload-actions { margin-top: 10px; display: flex; justify-content: flex-end; }
+    .upload-result { margin-top: 8px; font-size: 12px; white-space: pre-line; }
+    .upload-result.error { color: var(--danger); }
+    .upload-result.ok { color: var(--ok); }
+    .docs-card { padding: 14px; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    .docs-list { overflow: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px; }
+    .doc { border: 1px solid var(--border); border-radius: 9px; padding: 9px 10px; display: flex; gap: 8px; align-items: flex-start; background: var(--soft); }
+    .doc-main { flex: 1; min-width: 0; }
+    .doc-name { font-size: 13px; word-break: break-word; }
+    .doc-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .icon-btn { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 2px 4px; border-radius: 6px; font-size: 12px; }
+    .icon-btn:hover { background: var(--danger-soft); color: var(--danger); }
+    .empty { font-size: 12px; color: var(--muted); padding: 10px 0; }
+    .chat { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    .chat-head { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+    .chat-head .meta { font-size: 12px; color: var(--muted); }
+    .messages { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; background: #fbfcfd; }
+    .msg { display: flex; gap: 10px; max-width: 100%; }
+    .msg.user { justify-content: flex-end; }
+    .avatar { width: 28px; height: 28px; border-radius: 8px; flex: 0 0 auto; display: grid; place-items: center; font-size: 12px; background: var(--brand-soft); color: var(--brand); font-weight: 500; }
+    .bubble { border-radius: 10px; padding: 10px 12px; max-width: min(760px, 88%); }
+    .msg.user .bubble { background: var(--brand); color: #fff; border-bottom-right-radius: 3px; }
+    .msg.assistant .bubble { background: var(--panel); border: 1px solid var(--border); border-bottom-left-radius: 3px; }
+    .answer-text { white-space: pre-wrap; word-break: break-word; }
+    .cite-ref { display: inline-block; min-width: 18px; text-align: center; padding: 0 4px; margin: 0 1px; border-radius: 5px; background: var(--brand-soft); color: var(--brand); font-size: 11px; font-weight: 500; cursor: pointer; vertical-align: baseline; }
+    .msg-meta { margin-top: 6px; font-size: 11px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; }
+    .warning { margin-top: 8px; font-size: 12px; color: var(--warn); background: var(--warn-soft); border-radius: 7px; padding: 6px 8px; }
+    .citations { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+    details.cite { border: 1px solid var(--border); border-radius: 8px; background: var(--soft); }
+    details.cite summary { cursor: pointer; padding: 6px 9px; font-size: 12px; list-style: none; display: flex; align-items: center; gap: 6px; }
+    details.cite summary::-webkit-details-marker { display: none; }
+    .cite-no { color: var(--brand); font-weight: 500; }
+    .cite-src { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cite-score { color: var(--muted); font-size: 11px; }
+    .cite-body { padding: 0 9px 9px; font-size: 12px; color: #374151; white-space: pre-wrap; word-break: break-word; }
+    .examples { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .chip { border: 1px solid var(--border); background: var(--panel); border-radius: 999px; padding: 5px 11px; font-size: 12px; cursor: pointer; color: var(--text); }
+    .chip:hover { border-color: var(--brand); color: var(--brand); }
+    .composer { border-top: 1px solid var(--border); padding: 12px 14px; display: flex; gap: 10px; align-items: flex-end; background: var(--panel); }
+    .composer textarea { flex: 1; resize: none; border: 1px solid var(--border); border-radius: 9px; padding: 9px 11px; min-height: 42px; max-height: 130px; outline: none; background: var(--soft); }
+    .composer textarea:focus { border-color: var(--brand); background: #fff; }
+    .mode-switch { display: flex; gap: 4px; background: var(--soft); border: 1px solid var(--border); padding: 3px; border-radius: 9px; }
+    .mode-btn { border: 0; background: transparent; padding: 5px 10px; border-radius: 7px; font-size: 12px; cursor: pointer; color: var(--muted); }
+    .mode-btn.active { background: var(--panel); color: var(--brand); font-weight: 500; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+    .tool-trace { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .tool-chip { font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--soft); color: var(--muted); }
+    .tool-chip.ok { color: var(--ok); border-color: #bfe3ce; background: var(--ok-soft); }
+    .tool-chip.pending { color: var(--warn); border-color: #f0d39a; background: var(--warn-soft); }
+    .tool-chip.err { color: var(--danger); border-color: #f3c1bb; background: var(--danger-soft); }
+    .pending-card { margin-top: 10px; border: 1px solid #f0d39a; background: var(--warn-soft); border-radius: 9px; padding: 10px 11px; }
+    .pending-title { font-size: 13px; font-weight: 500; margin-bottom: 4px; }
+    .pending-desc { font-size: 12px; color: #6b4a00; white-space: pre-wrap; margin-bottom: 8px; }
+    .pending-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .btn.small { padding: 5px 12px; font-size: 12px; }
+    .btn.neutral { background: var(--panel); color: var(--text); border: 1px solid var(--border); }
+    .pending-status { font-size: 12px; color: var(--muted); }
+    .feedback { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; }
+    .fb-btn { border: 1px solid var(--border); background: var(--panel); color: var(--muted); border-radius: 6px; padding: 1px 6px; font-size: 11px; cursor: pointer; }
+    .fb-btn:hover { border-color: var(--brand); color: var(--brand); }
+    .fb-btn:disabled { opacity: .5; cursor: default; }
+    .fb-state { font-size: 11px; color: var(--muted); }
+    .footnote { font-size: 11px; color: var(--muted); text-align: center; }
+    body.logged-out .app { display: none; }
+    body.authed .login-screen { display: none; }
+    .login-screen { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 20px; background: linear-gradient(135deg, #eef2ff, #f4f5f7 55%, #e9f6ef); }
+    .login-card { width: min(380px, 100%); background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 22px; box-shadow: 0 12px 32px rgba(15, 23, 42, .08); display: flex; flex-direction: column; gap: 12px; }
+    .login-card h2 { margin: 0; font-size: 18px; font-weight: 600; }
+    .login-sub { font-size: 12px; color: var(--muted); margin-top: -6px; }
+    .login-card label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+    .login-card input { border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; font-size: 14px; outline: none; background: var(--soft); }
+    .login-card input:focus { border-color: var(--brand); background: #fff; }
+    .login-error { min-height: 16px; font-size: 12px; color: var(--danger); }
+    .demo-accounts { font-size: 11px; color: var(--muted); background: var(--soft); border: 1px dashed var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+    .demo-accounts button { border: 0; background: transparent; color: var(--brand); cursor: pointer; padding: 0; text-align: left; font-size: 11px; }
+    .header-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .user-chip { font-size: 12px; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 999px; padding: 6px 10px; }
+    .upload-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 10px 0 0; }
+    .upload-fields label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--muted); }
+    .upload-fields select { border: 1px solid var(--border); border-radius: 7px; padding: 5px 6px; font-size: 12px; background: var(--soft); color: var(--text); }
+    .doc-tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 3px; }
+    .tag { font-size: 10px; padding: 0 6px; border-radius: 999px; background: var(--brand-soft); color: var(--brand); line-height: 18px; }
+    .tag.warn { background: var(--warn-soft); color: var(--warn); }
+    .tag.ok { background: var(--ok-soft); color: var(--ok); }
+    .stream-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); cursor: pointer; }
+    .stream-toggle input { accent-color: var(--brand); }
+    .contract-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+    .contract-toolbar { padding: 12px 16px; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; background: var(--panel); }
+    .contract-upload-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .contract-upload-row input[type=file] { font-size: 12px; max-width: 220px; }
+    .contract-upload-row select { border: 1px solid var(--border); border-radius: 7px; padding: 5px 6px; font-size: 12px; background: var(--soft); color: var(--text); }
+    .contract-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 260px 1fr; }
+    .contract-list-wrap { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: #fbfcfd; }
+    .contract-list-head { padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); font-size: 13px; }
+    .contract-list { overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .contract-item { border: 1px solid var(--border); border-radius: 9px; padding: 8px 9px; background: var(--panel); cursor: pointer; text-align: left; width: 100%; font: inherit; }
+    .contract-item:hover { border-color: var(--brand); }
+    .contract-item.active { border-color: var(--brand); box-shadow: 0 0 0 2px rgba(36,86,214,.1); }
+    .contract-item .name { font-size: 12px; font-weight: 500; word-break: break-all; }
+    .contract-item .sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+    .contract-detail { overflow-y: auto; padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+    .contract-detail-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: flex-start; }
+    .contract-title { font-size: 15px; font-weight: 600; word-break: break-all; }
+    .contract-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .disclaimer { font-size: 11px; color: var(--muted); background: var(--soft); border: 1px dashed var(--border); border-radius: 8px; padding: 7px 9px; }
+    .review-summary { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; background: var(--panel); display: flex; flex-direction: column; gap: 6px; }
+    .review-summary .summary-text { font-size: 13px; white-space: pre-wrap; }
+    .summary-chips { display: flex; gap: 6px; flex-wrap: wrap; font-size: 11px; }
+    .badge { display: inline-block; font-size: 11px; line-height: 18px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--border); background: var(--soft); color: var(--muted); }
+    .badge.high { background: var(--danger-soft); color: var(--danger); border-color: #f3c1bb; }
+    .badge.medium { background: var(--warn-soft); color: var(--warn); border-color: #f0d39a; }
+    .badge.low { background: var(--ok-soft); color: var(--ok); border-color: #bfe3ce; }
+    .badge.brand { background: var(--brand-soft); color: var(--brand); border-color: #cdd8ff; }
+    .finding-card { border: 1px solid var(--border); border-left: 4px solid var(--border); border-radius: 9px; padding: 10px 11px; background: var(--panel); display: flex; flex-direction: column; gap: 6px; }
+    .finding-card.high { border-left-color: var(--danger); }
+    .finding-card.medium { border-left-color: #d97706; }
+    .finding-card.low { border-left-color: var(--ok); }
+    .finding-card.decision-accepted { background: #f6fbf8; }
+    .finding-card.decision-rejected { opacity: .72; }
+    .finding-head { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .finding-title { font-size: 13px; font-weight: 500; }
+    .finding-quote { border-left: 3px solid var(--border); background: var(--soft); padding: 6px 8px; font-size: 12px; white-space: pre-wrap; word-break: break-word; border-radius: 0 6px 6px 0; color: #374151; }
+    .finding-row { font-size: 12px; color: #374151; }
+    .finding-row b { font-weight: 500; color: var(--text); }
+    .finding-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 2px; }
+    .finding-note { flex: 1; min-width: 140px; border: 1px solid var(--border); border-radius: 6px; padding: 4px 7px; font-size: 11px; background: var(--soft); }
+    .clauses-block { display: flex; flex-direction: column; gap: 6px; }
+    .clause-item { border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+    .clause-item summary { cursor: pointer; padding: 7px 9px; font-size: 12px; display: flex; gap: 8px; align-items: center; list-style: none; }
+    .clause-item summary::-webkit-details-marker { display: none; }
+    .clause-id { color: var(--brand); font-weight: 500; flex: 0 0 auto; }
+    .clause-content { padding: 0 10px 9px; font-size: 12px; white-space: pre-wrap; word-break: break-word; color: #374151; border-top: 1px dashed var(--border); padding-top: 7px; }
+    .clause-item.target { box-shadow: 0 0 0 2px var(--brand); }
+    .section-label { font-size: 13px; font-weight: 600; margin: 2px 0 0; }
+    @media (max-width: 900px) {
+      .contract-body { grid-template-columns: 1fr; }
+      .contract-list-wrap { border-right: 0; border-bottom: 1px solid var(--border); max-height: 180px; }
+    }
+    @media (max-width: 900px) {
+      .app { height: auto; min-height: 100vh; padding: 12px; }
+      .layout { grid-template-columns: 1fr; }
+      .sidebar { min-height: auto; }
+      .docs-list { max-height: 180px; }
+      .chat { height: 72vh; }
+    }
+  </style>
+</head>
+<body class="logged-out">
+  <div id="loginScreen" class="login-screen">
+    <form id="loginForm" class="login-card">
+      <h2>企业知识库助手</h2>
+      <div class="login-sub">MVP v0.5 · 本地账号登录 · RBAC + 部门/密级文档权限</div>
+      <label>用户名<input id="loginUser" autocomplete="username" placeholder="如 alice" /></label>
+      <label>密码<input id="loginPass" type="password" autocomplete="current-password" placeholder="演示密码见下方" /></label>
+      <button class="btn" type="submit" id="loginBtn">登录</button>
+      <div id="loginError" class="login-error"></div>
+      <div class="demo-accounts">
+        <div>演示账号（仅本地演示，点击可填入）：</div>
+        <button type="button" data-fill="admin:admin123">admin / admin123 · 管理员（全部部门、confidential）</button>
+        <button type="button" data-fill="approver:approver123">approver / approver123 · 审批人（可确认写操作）</button>
+        <button type="button" data-fill="alice:alice123">alice / alice123 · 工程成员（internal）</button>
+        <button type="button" data-fill="carol:carol123">carol / carol123 · 工程成员（confidential）</button>
+        <button type="button" data-fill="bob:bob123">bob / bob123 · HR 成员（internal）</button>
+      </div>
+    </form>
+  </div>
+  <div class="app">
+    <header>
+      <div class="brand">
+        <div class="logo">KB</div>
+        <div>
+          <h1>企业知识库助手</h1>
+          <div class="subtitle">Agent + RAG + 合同审核 MVP v0.6 · 登录/RBAC · 部门/密级过滤 · 多轮 Agent · 流式 · 合同条款审查/人工复核/报告</div>
+        </div>
+      </div>
+      <div class="header-right">
+        <div id="userChip" class="user-chip" style="display:none"></div>
+        <button id="logoutBtn" class="btn ghost small" style="display:none">退出</button>
+        <div id="statusPill" class="status"><span class="dot"></span><span id="statusText">连接中…</span></div>
+      </div>
+    </header>
+
+    <div class="layout">
+      <aside class="sidebar">
+        <section class="card upload-card">
+          <h2 class="section-title">上传文档</h2>
+          <p class="hint">支持 TXT / Markdown / PDF / DOCX，单文件 ≤ 10MB。</p>
+          <label id="dropzone" class="dropzone" for="fileInput">
+            <strong>点击选择或拖拽文件到这里</strong>
+            <span>可一次选择多个文件</span>
+            <input id="fileInput" type="file" multiple accept=".txt,.md,.markdown,.pdf,.docx" />
+          </label>
+          <div id="fileName" class="file-name"></div>
+          <div class="upload-fields">
+            <label>部门
+              <select id="deptSelect">
+                <option value="general">general（全公司）</option>
+                <option value="engineering">engineering</option>
+                <option value="hr">hr</option>
+                <option value="finance">finance</option>
+                <option value="security">security</option>
+                <option value="platform">platform</option>
+              </select>
+            </label>
+            <label>密级
+              <select id="clsSelect">
+                <option value="public">public（公开）</option>
+                <option value="internal" selected>internal（内部）</option>
+                <option value="confidential">confidential（机密）</option>
+              </select>
+            </label>
+          </div>
+          <div class="upload-actions">
+            <button id="uploadBtn" class="btn" disabled>上传并入库</button>
+          </div>
+          <div id="uploadResult" class="upload-result"></div>
+        </section>
+
+        <section class="card docs-card">
+          <h2 class="section-title">知识库文档 <span id="docCount" class="cite-score"></span></h2>
+          <div id="docsList" class="docs-list"><div class="empty">还没有文档。</div></div>
+        </section>
+      </aside>
+
+      <main class="card chat">
+        <div class="chat-head">
+          <div>
+            <h2 id="chatTitle" class="section-title" style="margin:0">问答</h2>
+            <div id="chatDesc" class="meta">Agent：search_knowledge / get_ticket / create_ticket（写操作需确认） · 检索：BM25 + Qdrant</div>
+            <div id="retrievalMeta" class="meta"></div>
+            <div id="embedWarn" class="meta" style="color:#9a5b00"></div>
+            <div id="opsMeta" class="meta"></div>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <div class="mode-switch" id="modeSwitch">
+              <button class="mode-btn active" data-mode="agent">Agent 助手</button>
+              <button class="mode-btn" data-mode="rag">知识库问答</button>
+              <button class="mode-btn" data-mode="contract">合同审核</button>
+            </div>
+            <label id="streamToggleWrap" class="stream-toggle" style="display:none"><input type="checkbox" id="streamToggle" checked /> 流式回答</label>
+            <button id="newThreadBtn" class="btn ghost small">新会话</button>
+            <div id="chunkMeta" class="meta"></div>
+          </div>
+        </div>
+        <section id="contractPanel" class="contract-panel" style="display:none">
+          <div class="contract-toolbar">
+            <div class="contract-upload-row">
+              <input type="file" id="contractFile" accept=".txt,.md,.markdown,.pdf,.docx" />
+              <select id="contractType"><option value="purchase_service">采购/服务合同</option></select>
+              <select id="contractStance"><option value="party_a">甲方视角</option><option value="party_b">乙方视角</option></select>
+              <select id="contractDept">
+                <option value="general">general（全公司）</option>
+                <option value="engineering">engineering</option>
+                <option value="hr">hr</option>
+                <option value="finance">finance</option>
+                <option value="security">security</option>
+                <option value="platform">platform</option>
+              </select>
+              <select id="contractCls">
+                <option value="public">public（公开）</option>
+                <option value="internal" selected>internal（内部）</option>
+                <option value="confidential">confidential（机密）</option>
+              </select>
+              <button id="contractUploadBtn" class="btn">上传并审查</button>
+            </div>
+            <div class="meta">合同审核为 AI 初审辅助，不构成法律意见；高风险条款须法务复核。合同按部门/密级控制访问，默认仅本部门可见。</div>
+            <div id="contractMsg" class="meta"></div>
+          </div>
+          <div class="contract-body">
+            <div class="contract-list-wrap">
+              <div class="contract-list-head">
+                <strong>合同列表 <span id="contractCount" class="cite-score"></span></strong>
+                <button id="contractRefreshBtn" class="btn ghost small">刷新</button>
+              </div>
+              <div id="contractList" class="contract-list"><div class="empty">还没有合同。上传一份合同开始审查。</div></div>
+            </div>
+            <div id="contractDetail" class="contract-detail"><div class="empty">选择左侧合同查看条款与审查结果。</div></div>
+          </div>
+        </section>
+        <div id="messages" class="messages"></div>
+        <div class="composer">
+          <textarea id="question" rows="1" placeholder="输入问题，或让助手查/建工单…（Enter 发送，Shift+Enter 换行）"></textarea>
+          <button id="sendBtn" class="btn">发送</button>
+        </div>
+      </main>
+    </div>
+    <div class="footnote">MVP 0.6 · 本地认证/RBAC · 部门/密级过滤 · 合同审查（规则+LLM、逐字引用校验、人工复核、报告导出）仅作初审辅助，不构成法律意见</div>
+  </div>
+
+  <script>
+    const TOKEN_KEY = "mvp_token";
+    const state = { docs: [], busy: false, health: null, mode: "agent", token: localStorage.getItem(TOKEN_KEY) || "", user: null, threadId: newThreadId(), contracts: [], currentContractId: null, contractDetail: null, contractBusy: false };
+    const STANCE_LABELS = { party_a: "甲方视角", party_b: "乙方视角" };
+    const SEVERITY_LABELS = { high: "高风险", medium: "中风险", low: "低风险" };
+    const DECISION_LABELS = { pending: "待复核", accepted: "已接受", rejected: "已驳回" };
+    const $ = (id) => document.getElementById(id);
+
+    function newThreadId() {
+      if (window.crypto && crypto.randomUUID) return crypto.randomUUID().replaceAll("-", "").slice(0, 16);
+      return (Date.now().toString(36) + Math.random().toString(36).slice(2, 8)).slice(0, 16);
+    }
+
+    function escapeHtml(value) {
+      return String(value ?? "")
+        .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+        .replaceAll('"', "&quot;").replaceAll("'", "&#039;");
+    }
+
+    function authHeaders(extra = {}) {
+      const headers = Object.assign({}, extra);
+      if (state.token) headers.Authorization = `Bearer ${state.token}`;
+      return headers;
+    }
+
+    function clearAuth() {
+      state.token = "";
+      state.user = null;
+      localStorage.removeItem(TOKEN_KEY);
+    }
+
+    async function api(path, options = {}) {
+      const response = await fetch(path, Object.assign({}, options, {
+        headers: authHeaders(options.headers || {}),
+      }));
+      let payload = null;
+      try { payload = await response.json(); } catch (_) { /* ignore */ }
+      if (response.status === 401 && state.token && !path.startsWith("/api/auth/")) {
+        clearAuth();
+        showLogin("登录已过期，请重新登录");
+        throw new Error("登录已过期，请重新登录");
+      }
+      if (!response.ok) {
+        const detail = payload && payload.detail ? payload.detail : `请求失败（${response.status}）`;
+        throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+      }
+      return payload;
+    }
+
+    function formatBytes(bytes) {
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+    }
+
+    function formatAnswer(text, citationCount) {
+      const escaped = escapeHtml(text);
+      return escaped.replace(/\[(\d+)\]/g, (match, number) => {
+        const n = Number(number);
+        if (n >= 1 && n <= citationCount) {
+          return `<span class="cite-ref" data-cite="${n}" title="查看引用 ${n}">[${n}]</span>`;
+        }
+        return match;
+      });
+    }
+
+    function renderWelcome() {
+      const box = $("messages");
+      box.innerHTML = "";
+      const msg = document.createElement("div");
+      msg.className = "msg assistant";
+      msg.innerHTML = `
+        <div class="avatar">AG</div>
+        <div class="bubble">
+          <div class="answer-text">你好，我是企业知识库助手。可以问制度/流程问题（带引用），也可以让我查工单或创建工单——创建前会停下来请你确认，确认后才会写入。未配置 LLM 时会自动降级为知识库问答。</div>
+          <div class="examples">
+            <button class="chip" data-q="年假有几天？怎么申请？">年假有几天？怎么申请？</button>
+            <button class="chip" data-q="VPN 连不上怎么办？">VPN 连不上怎么办？</button>
+            <button class="chip" data-q="帮我查一下工单 INC-1001">查工单 INC-1001</button>
+            <button class="chip" data-q="帮我创建一个工单：VPN 一直连不上，影响远程办公，优先级 P2">创建工单（需确认）</button>
+            <button class="chip" data-q="生产变更需要谁审批？">生产变更需要谁审批？</button>
+          </div>
+        </div>`;
+      box.appendChild(msg);
+    }
+
+    function renderCitations(citations) {
+      if (!citations || citations.length === 0) return "";
+      const items = citations.map((c) => {
+        const loc = [c.page ? `第 ${c.page} 页` : "", c.section || ""].filter(Boolean).join(" · ");
+        return `<details class="cite" data-cite="${c.n}">
+          <summary>
+            <span class="cite-no">[${c.n}]</span>
+            <span class="cite-src">${escapeHtml(c.filename)}${loc ? " · " + escapeHtml(loc) : ""}</span>
+            <span class="cite-score">BM25 ${Number(c.bm25_score).toFixed(2)} · 向量 ${Number(c.vector_score).toFixed(2)} · RRF ${Number(c.rrf_score).toFixed(3)}</span>
+          </summary>
+          <div class="cite-body">${escapeHtml(c.content)}</div>
+        </details>`;
+      }).join("");
+      return `<div class="citations">${items}</div>`;
+    }
+
+    function renderToolTrace(trace) {
+      if (!trace || !trace.length) return "";
+      const chips = trace.map((t) => {
+        const cls = t.status === "ok" ? "ok" : (t.status === "pending_confirmation" ? "pending" : "err");
+        let label = t.tool || "tool";
+        if (t.tool === "search_knowledge" && t.status === "ok") label += ` · ${t.args && t.args.query ? t.args.query : ""}`;
+        if (t.tool === "get_ticket" && t.args && t.args.ticket_id) label += ` · ${t.args.ticket_id}`;
+        if (t.tool === "create_ticket" && t.status === "pending_confirmation") label += " · 待确认";
+        if (!["ok", "pending_confirmation"].includes(t.status)) label += ` · ${t.status}`;
+        return `<span class="tool-chip ${cls}" title="${escapeHtml(JSON.stringify(t))}">${escapeHtml(label)}</span>`;
+      }).join("");
+      return `<div class="tool-trace">${chips}</div>`;
+    }
+
+    function renderPendingCard(pending) {
+      const args = pending.args || {};
+      const expires = pending.expires_at ? new Date(pending.expires_at).toLocaleTimeString() : "-";
+      return `<div class="pending-card" data-pending="${escapeHtml(pending.id)}">
+        <div class="pending-title">需要你确认：${escapeHtml(pending.summary || "创建工单")}</div>
+        <div class="pending-desc">${escapeHtml(args.description || "")}\n优先级：${escapeHtml(args.priority || "P2")} · 确认单有效至 ${escapeHtml(expires)}</div>
+        <div class="pending-actions">
+          <button class="btn small" data-confirm="yes">确认创建</button>
+          <button class="btn small neutral" data-confirm="no">取消</button>
+          <span class="pending-status"></span>
+        </div>
+      </div>`;
+    }
+
+    function appendMessage(role, payload) {
+      const box = $("messages");
+      const msg = document.createElement("div");
+      msg.className = `msg ${role}`;
+      if (role === "user") {
+        msg.innerHTML = `<div class="bubble">${escapeHtml(payload)}</div>`;
+        box.appendChild(msg);
+        box.scrollTop = box.scrollHeight;
+        return null;
+      }
+      const modeLabels = {
+        llm: `LLM 生成${payload.model ? " · " + payload.model : ""}`,
+        llm_partial: `LLM 流式输出（中断）${payload.model ? " · " + payload.model : ""}`,
+        agent_llm: `LangGraph Agent · ${payload.model || "LLM"}${payload.steps ? " · " + payload.steps + " 步" : ""}`,
+        agent_llm_resume: `Agent 确认后续 · ${payload.model || "LLM"}`,
+        agent_resume_local: "Agent 确认后续（本地模式）",
+        agent_resume_fallback: "Agent 确认后续（降级）",
+        agent_fallback_rag: "Agent 降级为知识库问答",
+        offline_extractive: "离线片段模式",
+        no_documents: "知识库为空",
+        no_answer: "未检索到相关内容",
+        blocked: "安全策略拦截",
+        error: "请求出错",
+      };
+      const modeLabel = modeLabels[payload.mode] || payload.mode || "未知";
+      const warning = payload.warning ? `<div class="warning">${escapeHtml(payload.warning)}</div>` : "";
+      const pending = payload.pending_confirmation;
+      const pendingHtml = pending ? renderPendingCard(pending) : "";
+      const toolsHtml = renderToolTrace(payload.tool_trace);
+      const topk = payload.top_k ? `<span>top_k = ${payload.top_k}</span>` : "";
+      const feedbackHtml = payload.log_id
+        ? `<span class="feedback" data-log="${escapeHtml(payload.log_id)}"><button class="fb-btn" data-fb="up">有用</button><button class="fb-btn" data-fb="down">没用</button><span class="fb-state"></span></span>`
+        : "";
+      msg.innerHTML = `
+        <div class="avatar">${payload.agent ? "AG" : "AI"}</div>
+        <div class="bubble">
+          <div class="answer-text">${formatAnswer(payload.answer, (payload.citations || []).length)}</div>
+          ${warning}
+          ${toolsHtml}
+          ${pendingHtml}
+          <div class="msg-meta"><span>${escapeHtml(modeLabel)}</span><span>${payload.latency_ms} ms</span>${topk}${feedbackHtml}</div>
+          ${renderCitations(payload.citations)}
+        </div>`;
+      box.appendChild(msg);
+      box.scrollTop = box.scrollHeight;
+      return msg;
+    }
+
+    function setBusy(value) {
+      state.busy = value;
+      $("sendBtn").disabled = value;
+      $("sendBtn").textContent = value ? "思考中…" : "发送";
+    }
+
+    function updateModeUI() {
+      document.querySelectorAll(".mode-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.mode === state.mode);
+      });
+      const isContract = state.mode === "contract";
+      $("contractPanel").style.display = isContract ? "flex" : "none";
+      $("messages").style.display = isContract ? "none" : "flex";
+      document.querySelector(".composer").style.display = isContract ? "none" : "flex";
+      $("newThreadBtn").style.display = isContract ? "none" : "inline-flex";
+      $("streamToggleWrap").style.display = state.mode === "rag" ? "inline-flex" : "none";
+      $("chatTitle").textContent = isContract ? "合同审核" : (state.mode === "agent" ? "Agent 助手" : "知识库问答");
+      $("chatDesc").textContent = isContract
+        ? "规则库 + LLM 初审 → 逐字引用校验 → 人工复核 → 报告导出（不构成法律意见）"
+        : (state.mode === "agent"
+          ? "Agent：search_knowledge / get_ticket / create_ticket（写操作需确认） · 检索：BM25 + Qdrant"
+          : "知识库问答：BM25 + Qdrant 混合检索 · 可切换 SSE 流式回答");
+      $("question").placeholder = state.mode === "agent"
+        ? "试试：年假有几天？ / 查工单 INC-1001 / 创建一个工单…（Enter 发送）"
+        : "输入知识库问题，例如：生产变更需要谁审批？（Enter 发送，Shift+Enter 换行）";
+    }
+
+    // ------------------------------------------------------- contract review
+    function setContractMsg(text, isError = false) {
+      const el = $("contractMsg");
+      if (!el) return;
+      el.textContent = text || "";
+      el.style.color = isError ? "var(--danger)" : "var(--muted)";
+    }
+
+    function renderContractList() {
+      $("contractCount").textContent = state.contracts.length ? `(${state.contracts.length})` : "";
+      const box = $("contractList");
+      if (!state.contracts.length) {
+        box.innerHTML = `<div class="empty">还没有合同。上传一份合同开始审查。</div>`;
+        return;
+      }
+      box.innerHTML = state.contracts.map((c) => {
+        const risk = c.risk_counts || {};
+        const tags = c.status === "reviewed"
+          ? `<span class="badge high">高 ${risk.high || 0}</span><span class="badge medium">中 ${risk.medium || 0}</span><span class="badge low">低 ${risk.low || 0}</span>`
+          : `<span class="badge">待审查</span>`;
+        return `<button class="contract-item ${c.id === state.currentContractId ? "active" : ""}" data-contract-id="${escapeHtml(c.id)}">
+          <div class="name">${escapeHtml(c.filename)}</div>
+          <div class="sub">${escapeHtml(c.department || "general")} / ${escapeHtml(c.classification || "internal")} · ${escapeHtml(STANCE_LABELS[c.stance] || c.stance || "")} · ${c.clause_count} 条</div>
+          <div class="doc-tags" style="margin-top:4px">${tags}</div>
+        </button>`;
+      }).join("");
+    }
+
+    function renderContractDetail() {
+      const box = $("contractDetail");
+      const d = state.contractDetail;
+      if (!d || !d.contract) {
+        box.innerHTML = `<div class="empty">选择左侧合同查看条款与审查结果。</div>`;
+        return;
+      }
+      const c = d.contract;
+      const review = d.review;
+      const findings = d.findings || [];
+      const risk = d.risk_counts || {};
+      const dec = d.decision_counts || {};
+      const pb = d.playbook || {};
+      const clsBadge = c.classification === "confidential" ? "high" : (c.classification === "public" ? "low" : "brand");
+      let html = `
+        <div class="contract-detail-head">
+          <div>
+            <div class="contract-title">${escapeHtml(c.filename)}</div>
+            <div class="doc-tags" style="margin-top:5px">
+              <span class="badge brand">${escapeHtml(pb.title || c.contract_type)}</span>
+              <span class="badge">${escapeHtml(d.stance_label || STANCE_LABELS[c.stance] || c.stance)}</span>
+              <span class="badge">${escapeHtml(c.department)}</span>
+              <span class="badge ${clsBadge}">${escapeHtml(c.classification)}</span>
+              <span class="badge">${c.clause_count} 条 · ${escapeHtml(c.parse_mode || "")}</span>
+            </div>
+            <div class="meta">ID ${escapeHtml(c.id)} · 上传人 ${escapeHtml(c.uploaded_by || "-")} · ${escapeHtml((c.created_at || "").slice(0, 19).replace("T", " "))} · 规则库 ${escapeHtml(pb.version || "-")}</div>
+          </div>
+          <div class="contract-actions">
+            <button class="btn small" data-contract-action="review">${review ? "重新审查" : "开始审查"}</button>
+            ${review ? `<button class="btn ghost small" data-contract-action="report">导出审查报告</button>` : ""}
+            <button class="btn ghost small" data-contract-action="delete">删除合同</button>
+          </div>
+        </div>
+        <div class="disclaimer">${escapeHtml(pb.disclaimer || "AI 初审辅助，不构成法律意见；高风险条款必须由法务/律师复核。")}</div>`;
+
+      if (!review) {
+        html += `<div class="review-summary"><div class="summary-text">尚未执行审查。点击「开始审查」运行规则库与 LLM 初审；未配置 LLM 时仅执行缺失条款检查与启发式规则。</div></div>`;
+      } else {
+        const modeLabel = review.mode === "llm_plus_rules" ? "规则 + LLM" : "仅规则/启发式";
+        html += `<div class="review-summary">
+          <div class="summary-chips">
+            <span class="badge brand">${modeLabel}</span>
+            <span class="badge">${escapeHtml(review.model || "未调用 LLM")}</span>
+            <span class="badge">tokens ${review.input_tokens || 0}→${review.output_tokens || 0}</span>
+            <span class="badge">${review.latency_ms || 0} ms</span>
+            <span class="badge high">高 ${risk.high || 0}</span>
+            <span class="badge medium">中 ${risk.medium || 0}</span>
+            <span class="badge low">低 ${risk.low || 0}</span>
+            <span class="badge">已接受 ${dec.accepted || 0} / 已驳回 ${dec.rejected || 0} / 待复核 ${dec.pending || 0}</span>
+            ${review.dropped_unverified ? `<span class="badge">丢弃未验证引用 ${review.dropped_unverified}</span>` : ""}
+          </div>
+          <div class="summary-text">${escapeHtml(review.summary || "")}</div>
+          ${review.warning ? `<div class="warning">${escapeHtml(review.warning)}</div>` : ""}
+        </div>
+        <div class="section-label">审查发现（${findings.length}）</div>`;
+        if (!findings.length) {
+          html += `<div class="review-summary"><div class="summary-text">未发现规则库范围内的问题（不代表合同无风险，仍须人工复核）。</div></div>`;
+        } else {
+          html += findings.map((f) => {
+            const sev = SEVERITY_LABELS[f.severity] ? f.severity : "medium";
+            const decision = f.decision || "pending";
+            const quoteHtml = f.quote
+              ? `<div class="finding-quote">${escapeHtml(f.quote)}</div>`
+              : `<div class="finding-quote">（无原文引用：结构化检查未在合同中发现对应条款）</div>`;
+            const clauseBtn = f.clause_id
+              ? `<button class="btn ghost small" data-clause-link="${escapeHtml(f.clause_id)}">定位 ${escapeHtml(f.clause_id)}</button>`
+              : "";
+            return `<div class="finding-card ${sev} decision-${decision}" data-finding-id="${f.id}">
+              <div class="finding-head">
+                <span class="badge ${sev}">${SEVERITY_LABELS[sev]}</span>
+                <span class="badge brand">${escapeHtml(f.rule_id)}</span>
+                <span class="finding-title">${escapeHtml(f.rule_title || "")}</span>
+                <span class="badge">${escapeHtml(f.source || "")}</span>
+                <span class="badge">${DECISION_LABELS[decision] || decision}</span>
+              </div>
+              ${quoteHtml}
+              <div class="finding-row"><b>问题：</b>${escapeHtml(f.issue || "")}</div>
+              <div class="finding-row"><b>建议：</b>${escapeHtml(f.suggestion || "")}</div>
+              <div class="finding-row">置信度 ${Number(f.confidence || 0).toFixed(2)}${f.decided_by ? ` · 复核人 ${escapeHtml(f.decided_by)}` : ""}${f.decision_note ? ` · 备注：${escapeHtml(f.decision_note)}` : ""}</div>
+              <div class="finding-actions">
+                <button class="btn ghost small" data-decision="accepted" data-finding="${f.id}">接受</button>
+                <button class="btn ghost small" data-decision="rejected" data-finding="${f.id}">驳回</button>
+                <button class="btn ghost small" data-decision="pending" data-finding="${f.id}">重置</button>
+                <input class="finding-note" data-note-for="${f.id}" placeholder="复核备注（可选）" value="${escapeHtml(f.decision_note || "")}" />
+                ${clauseBtn}
+              </div>
+            </div>`;
+          }).join("");
+        }
+      }
+      html += `<div class="section-label">合同条款（${(d.clauses || []).length}）</div>
+        <div class="clauses-block">${(d.clauses || []).map((cl) => `
+          <details class="clause-item" data-clause-id="${escapeHtml(cl.clause_id)}">
+            <summary><span class="clause-id">${escapeHtml(cl.clause_id)}</span><span>${escapeHtml(cl.heading || "")}</span></summary>
+            <div class="clause-content">${escapeHtml(cl.content || "")}</div>
+          </details>`).join("")}</div>`;
+      box.innerHTML = html;
+    }
+
+    async function loadContractDetail(contractId) {
+      state.currentContractId = contractId;
+      renderContractList();
+      try {
+        const data = await api(`/api/contracts/${encodeURIComponent(contractId)}`);
+        state.contractDetail = data;
+        renderContractDetail();
+      } catch (error) {
+        state.contractDetail = null;
+        renderContractDetail();
+        setContractMsg(`加载合同失败：${error.message}`, true);
+      }
+    }
+
+    async function loadContracts(selectId) {
+      try {
+        const data = await api("/api/contracts");
+        state.contracts = data.contracts || [];
+        const typeSelect = $("contractType");
+        if (data.types && data.types.length) {
+          const current = typeSelect.value;
+          typeSelect.innerHTML = data.types.map((t) => `<option value="${escapeHtml(t.contract_type)}">${escapeHtml(t.title || t.contract_type)}（${escapeHtml(t.version || "")}）</option>`).join("");
+          if (Array.from(typeSelect.options).some((opt) => opt.value === current)) typeSelect.value = current;
+        }
+        renderContractList();
+        const target = selectId || state.currentContractId || (state.contracts[0] && state.contracts[0].id);
+        if (target) await loadContractDetail(target);
+        else { state.contractDetail = null; state.currentContractId = null; renderContractDetail(); }
+      } catch (error) {
+        setContractMsg(`加载合同列表失败：${error.message}`, true);
+      }
+    }
+
+    async function reviewContractById(contractId) {
+      state.contractBusy = true;
+      setContractMsg("正在审查合同（规则库 + LLM，可能需要数十秒）…");
+      try {
+        const result = await api(`/api/contracts/${encodeURIComponent(contractId)}/review`, { method: "POST" });
+        state.currentContractId = contractId;
+        await loadContracts(contractId);
+        const risk = result.review ? {} : null;
+        const findings = result.findings || [];
+        const counts = { high: 0, medium: 0, low: 0 };
+        findings.forEach((f) => { if (counts[f.severity] !== undefined) counts[f.severity] += 1; });
+        setContractMsg(`审查完成（${result.review ? result.review.mode : ""}）：发现 ${findings.length} 条（高 ${counts.high} / 中 ${counts.medium} / 低 ${counts.low}）。请逐条人工复核。`);
+        loadStats();
+      } catch (error) {
+        setContractMsg(`审查失败：${error.message}`, true);
+      } finally {
+        state.contractBusy = false;
+      }
+    }
+
+    async function uploadAndReviewContract() {
+      if (state.contractBusy) return;
+      const file = $("contractFile").files && $("contractFile").files[0];
+      if (!file) {
+        setContractMsg("请先选择合同文件（TXT / MD / PDF / DOCX）", true);
+        return;
+      }
+      const form = new FormData();
+      form.append("file", file);
+      form.append("contract_type", $("contractType").value);
+      form.append("stance", $("contractStance").value);
+      form.append("department", $("contractDept").value);
+      form.append("classification", $("contractCls").value);
+      $("contractUploadBtn").disabled = true;
+      state.contractBusy = true;
+      setContractMsg("正在上传并解析合同条款…");
+      try {
+        const uploaded = await api("/api/contracts", { method: "POST", body: form });
+        $("contractFile").value = "";
+        state.currentContractId = uploaded.contract.id;
+        await reviewContractById(uploaded.contract.id);
+      } catch (error) {
+        setContractMsg(`上传失败：${error.message}`, true);
+      } finally {
+        state.contractBusy = false;
+        $("contractUploadBtn").disabled = false;
+      }
+    }
+
+    async function decideContractFinding(findingId, decision, card) {
+      if (!state.currentContractId || state.contractBusy) return;
+      const noteInput = card ? card.querySelector(".finding-note") : null;
+      const note = noteInput ? noteInput.value.trim() : "";
+      if (card) card.querySelectorAll("button[data-decision]").forEach((btn) => { btn.disabled = true; });
+      try {
+        await api(`/api/contracts/${encodeURIComponent(state.currentContractId)}/findings/${encodeURIComponent(findingId)}/decision`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ decision, note: note || null }),
+        });
+        setContractMsg(`已标记为「${DECISION_LABELS[decision] || decision}」。`);
+        await loadContractDetail(state.currentContractId);
+        await loadContracts(state.currentContractId);
+      } catch (error) {
+        setContractMsg(`保存复核结果失败：${error.message}`, true);
+        if (card) card.querySelectorAll("button[data-decision]").forEach((btn) => { btn.disabled = false; });
+      }
+    }
+
+    async function downloadContractReport() {
+      if (!state.currentContractId) return;
+      try {
+        const response = await fetch(`/api/contracts/${encodeURIComponent(state.currentContractId)}/report`, {
+          headers: authHeaders(),
+        });
+        if (response.status === 401) {
+          clearAuth();
+          showLogin("登录已过期，请重新登录");
+          return;
+        }
+        if (!response.ok) {
+          let detail = `导出失败（${response.status}）`;
+          try { const data = await response.json(); if (data.detail) detail = data.detail; } catch (_) {}
+          throw new Error(detail);
+        }
+        const blob = await response.blob();
+        const disposition = response.headers.get("Content-Disposition") || "";
+        const matched = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+        const filename = matched ? decodeURIComponent(matched[1]) : "contract-review-report.md";
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        URL.revokeObjectURL(url);
+        setContractMsg(`已导出报告：${filename}`);
+      } catch (error) {
+        setContractMsg(`导出报告失败：${error.message}`, true);
+      }
+    }
+
+    async function deleteCurrentContract() {
+      const detail = state.contractDetail;
+      if (!detail || !detail.contract) return;
+      if (!confirm(`确定删除合同「${detail.contract.filename}」及其审查记录吗？`)) return;
+      try {
+        await api(`/api/contracts/${encodeURIComponent(detail.contract.id)}`, { method: "DELETE" });
+        state.currentContractId = null;
+        state.contractDetail = null;
+        setContractMsg("合同已删除。");
+        await loadContracts();
+      } catch (error) {
+        setContractMsg(`删除失败：${error.message}`, true);
+      }
+    }
+
+    function appendStreamingPlaceholder() {
+      const box = $("messages");
+      const msg = document.createElement("div");
+      msg.className = "msg assistant";
+      msg.innerHTML = `<div class="avatar">AI</div><div class="bubble"><div class="answer-text">…</div></div>`;
+      box.appendChild(msg);
+      box.scrollTop = box.scrollHeight;
+      return msg;
+    }
+
+    function updateStreamingPlaceholder(node, text, citationCount) {
+      if (!node) return;
+      const target = node.querySelector(".answer-text");
+      if (target) target.innerHTML = formatAnswer(text || "…", citationCount);
+      const box = $("messages");
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function askStream(text) {
+      const response = await fetch("/api/query/stream", {
+        method: "POST",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ question: text }),
+      });
+      if (response.status === 401) {
+        clearAuth();
+        showLogin("登录已过期，请重新登录");
+        throw new Error("登录已过期，请重新登录");
+      }
+      if (!response.ok) {
+        let detail = `请求失败（${response.status}）`;
+        try { const payload = await response.json(); if (payload && payload.detail) detail = typeof payload.detail === "string" ? payload.detail : JSON.stringify(payload.detail); } catch (_) {}
+        throw new Error(detail);
+      }
+      const placeholder = appendStreamingPlaceholder();
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+      let accumulated = "";
+      let citationCount = 0;
+      let donePayload = null;
+      let errorPayload = null;
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary >= 0) {
+          const block = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          let eventName = "message";
+          let dataRaw = "";
+          block.split("\n").forEach((line) => {
+            if (line.startsWith("event:")) eventName = line.slice(6).trim();
+            else if (line.startsWith("data:")) dataRaw += line.slice(5).trim();
+          });
+          boundary = buffer.indexOf("\n\n");
+          if (!dataRaw) continue;
+          let data;
+          try { data = JSON.parse(dataRaw); } catch (_) { continue; }
+          if (eventName === "meta") {
+            citationCount = data.citations_count || 0;
+          } else if (eventName === "delta") {
+            accumulated += data.text || "";
+            updateStreamingPlaceholder(placeholder, accumulated, citationCount);
+          } else if (eventName === "done") {
+            donePayload = data;
+          } else if (eventName === "error") {
+            errorPayload = data;
+          }
+        }
+      }
+      placeholder.remove();
+      if (donePayload) {
+        appendMessage("assistant", donePayload);
+      } else {
+        appendMessage("assistant", errorPayload || { answer: "流式响应未完成，请重试", mode: "error", latency_ms: 0, citations: [] });
+      }
+    }
+
+    async function ask(question) {
+      const text = (question || "").trim();
+      if (!text || state.busy) return;
+      appendMessage("user", text);
+      $("question").value = "";
+      autoGrow($("question"));
+      setBusy(true);
+      try {
+        if (state.mode === "agent") {
+          const result = await api("/api/agent/chat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ message: text, thread_id: state.threadId }),
+          });
+          if (result.thread_id) state.threadId = result.thread_id;
+          appendMessage("assistant", result);
+        } else if ($("streamToggle").checked) {
+          await askStream(text);
+        } else {
+          const result = await api("/api/query", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ question: text }),
+          });
+          appendMessage("assistant", result);
+        }
+      } catch (error) {
+        appendMessage("assistant", { answer: `请求出错：${error.message}`, mode: "error", latency_ms: 0, citations: [] });
+      } finally {
+        setBusy(false);
+        loadStats();
+        $("question").focus();
+      }
+    }
+
+    async function submitFeedback(logId, helpful, container) {
+      if (!container) return;
+      container.querySelectorAll(".fb-btn").forEach((btn) => { btn.disabled = true; });
+      const stateEl = container.querySelector(".fb-state");
+      try {
+        const result = await api(`/api/logs/${encodeURIComponent(logId)}/feedback`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ helpful: helpful, actor: "demo-user" }),
+        });
+        if (stateEl) stateEl.textContent = result.feedback === "up" ? "已记录：有用" : "已记录：没用";
+        loadStats();
+      } catch (error) {
+        if (stateEl) stateEl.textContent = `提交失败：${error.message}`;
+        container.querySelectorAll(".fb-btn").forEach((btn) => { btn.disabled = false; });
+      }
+    }
+
+    async function loadStats() {
+      try {
+        const data = await api("/api/stats");
+        if (!data.total_requests) {
+          $("opsMeta").textContent = "运行指标：暂无请求记录";
+          return;
+        }
+        const lat = data.latency_ms || {};
+        const tokens = data.tokens || {};
+        const fb = data.feedback || {};
+        const parts = [
+          `请求 ${data.total_requests}`,
+          `平均 ${lat.avg ?? 0} ms`,
+          `P95 ${lat.p95 ?? 0} ms`,
+          `tokens ${tokens.input ?? 0}→${tokens.output ?? 0}`,
+        ];
+        if (data.estimated_cost) parts.push(`估算费用 ${data.estimated_cost} ${data.currency || ""}`.trim());
+        if ((fb.up || 0) + (fb.down || 0) > 0) parts.push(`有用 ${fb.up}/没用 ${fb.down}`);
+        $("opsMeta").textContent = `运行指标：${parts.join(" · ")}${data.pricing_configured ? "" : "（未配置单价，费用未计价）"}`;
+      } catch (error) {
+        $("opsMeta").textContent = String(error.message || "").includes("审批人") ? "运行指标：仅审批人/管理员可见" : "";
+      }
+    }
+
+    async function confirmPending(confirmationId, approve, card) {
+      const buttons = card ? card.querySelectorAll("button[data-confirm]") : [];
+      buttons.forEach((btn) => { btn.disabled = true; });
+      const statusEl = card ? card.querySelector(".pending-status") : null;
+      if (statusEl) statusEl.textContent = "提交中…";
+      try {
+        const result = await api("/api/agent/confirm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ confirmation_id: confirmationId, approve, actor: "demo-user" }),
+        });
+        let text = result.message || result.status;
+        if (result.status === "approved" && result.ticket) {
+          text = `已创建工单 ${result.ticket.id}：${result.ticket.title}（${result.ticket.priority}）`;
+        } else if (result.status === "already_approved" && result.ticket) {
+          text = `该确认单已执行过，工单 ${result.ticket.id} 未重复创建`;
+        }
+        if (statusEl) statusEl.textContent = text;
+        if (card) card.dataset.state = result.status;
+        if (result.followup) {
+          if (result.followup.thread_id) state.threadId = result.followup.thread_id;
+          appendMessage("assistant", result.followup);
+        } else if (result.resume_warning) {
+          appendMessage("assistant", { answer: result.resume_warning, mode: "agent_resume_fallback", latency_ms: 0, citations: [], tool_trace: [] });
+        }
+        await loadHealth();
+      } catch (error) {
+        if (statusEl) statusEl.textContent = `确认失败：${error.message}`;
+        buttons.forEach((btn) => { btn.disabled = false; });
+      }
+    }
+
+    function renderDocs() {
+      const list = $("docsList");
+      $("docCount").textContent = state.docs.length ? `(${state.docs.length})` : "";
+      if (state.docs.length === 0) {
+        list.innerHTML = `<div class="empty">还没有文档。</div>`;
+        return;
+      }
+      list.innerHTML = state.docs.map((doc) => {
+        const cls = doc.classification || "internal";
+        const clsClass = cls === "confidential" ? "warn" : (cls === "public" ? "ok" : "");
+        return `
+        <div class="doc" data-id="${escapeHtml(doc.id)}">
+          <div class="doc-main">
+            <div class="doc-name">${escapeHtml(doc.filename)}</div>
+            <div class="doc-meta">${doc.num_chunks} 个文本块 · ${formatBytes(doc.size_bytes)} · ${escapeHtml(doc.created_at.slice(0, 10))}</div>
+            <div class="doc-tags">
+              <span class="tag">${escapeHtml(doc.department || "general")}</span>
+              <span class="tag ${clsClass}">${escapeHtml(cls)}</span>
+              <span class="tag">${escapeHtml(doc.uploaded_by || "system")}</span>
+            </div>
+          </div>
+          <button class="icon-btn" data-delete="${escapeHtml(doc.id)}" title="删除文档">删除</button>
+        </div>`;
+      }).join("");
+    }
+
+    async function loadDocuments() {
+      const data = await api("/api/documents");
+      state.docs = data.documents || [];
+      renderDocs();
+    }
+
+    async function loadHealth() {
+      const health = await api("/api/health");
+      state.health = health;
+      const pill = $("statusPill");
+      pill.classList.remove("llm", "offline");
+      if (health.llm_configured) {
+        pill.classList.add("llm");
+        $("statusText").textContent = `LLM 已连接 · ${health.llm_model}`;
+      } else {
+        pill.classList.add("offline");
+        $("statusText").textContent = "离线演示模式（未配置 LLM）";
+      }
+      const emb = health.embedding || {};
+      const vs = health.vector_store || {};
+      $("retrievalMeta").textContent = `向量：${emb.provider} / ${emb.model}${emb.dim ? `（${emb.dim}d）` : ""} · Qdrant ${vs.points ?? "?"} points · ${vs.mode === "remote" ? "远程服务" : "本地模式"}`;
+      $("embedWarn").textContent = emb.is_semantic
+        ? ""
+        : "当前使用 local_hash 演示向量（仅词面匹配，非语义）；配置真实 Embedding 后重启会自动重建索引";
+      $("chunkMeta").textContent = `${health.corpus.documents} 篇文档 · ${health.corpus.chunks} 个文本块`;
+    }
+
+    function selectedFiles() {
+      return Array.from($("fileInput").files || []);
+    }
+
+    function refreshFileLabel() {
+      const files = selectedFiles();
+      $("fileName").textContent = files.length ? files.map((f) => f.name).join("、") : "";
+      $("uploadBtn").disabled = files.length === 0;
+    }
+
+    async function uploadFiles() {
+      const files = selectedFiles();
+      if (!files.length) return;
+      const form = new FormData();
+      files.forEach((file) => form.append("files", file));
+      form.append("department", $("deptSelect").value);
+      form.append("classification", $("clsSelect").value);
+      $("uploadBtn").disabled = true;
+      $("uploadResult").className = "upload-result";
+      $("uploadResult").textContent = "正在解析并入库…";
+      try {
+        const data = await api("/api/documents", { method: "POST", body: form });
+        const lines = [];
+        let hasError = false;
+        (data.results || []).forEach((r) => {
+          if (r.ok && r.duplicate) lines.push(`跳过重复：${r.filename}`);
+          else if (r.ok) lines.push(`已入库：${r.filename}（${r.document.num_chunks} 个文本块）`);
+          else { hasError = true; lines.push(`失败：${r.filename} —— ${r.error}`); }
+        });
+        $("uploadResult").textContent = lines.join("\n");
+        $("uploadResult").className = `upload-result ${hasError ? "error" : "ok"}`;
+        $("fileInput").value = "";
+        refreshFileLabel();
+        state.docs = data.documents || [];
+        renderDocs();
+        await loadHealth();
+      } catch (error) {
+        $("uploadResult").className = "upload-result error";
+        $("uploadResult").textContent = `上传失败：${error.message}`;
+      } finally {
+        $("uploadBtn").disabled = selectedFiles().length === 0;
+      }
+    }
+
+    async function deleteDoc(id) {
+      const doc = state.docs.find((item) => item.id === id);
+      if (!doc) return;
+      if (!confirm(`确定删除「${doc.filename}」吗？对应的文本块也会一并删除。`)) return;
+      try {
+        await api(`/api/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
+        await loadDocuments();
+        await loadHealth();
+      } catch (error) {
+        alert(`删除失败：${error.message}`);
+      }
+    }
+
+    function autoGrow(textarea) {
+      textarea.style.height = "auto";
+      textarea.style.height = Math.min(textarea.scrollHeight, 130) + "px";
+    }
+
+    function showLogin(message = "") {
+      document.body.classList.remove("authed");
+      document.body.classList.add("logged-out");
+      $("loginError").textContent = message;
+      setTimeout(() => $("loginUser").focus(), 0);
+    }
+
+    function renderUserChip() {
+      const user = state.user;
+      if (!user) return;
+      const chip = $("userChip");
+      chip.style.display = "inline-flex";
+      $("logoutBtn").style.display = "inline-flex";
+      if (user.anonymous) {
+        chip.textContent = "匿名演示（未启用鉴权）";
+      } else {
+        chip.textContent = `${user.display_name || user.username}（${user.username}） · ${user.role} · ${user.department} · 密级 ${user.clearance}`;
+      }
+      const deptSelect = $("deptSelect");
+      if (user.department && Array.from(deptSelect.options).some((opt) => opt.value === user.department)) {
+        deptSelect.value = user.department;
+      } else if (user.role === "admin") {
+        deptSelect.value = "general";
+      }
+      const contractDept = $("contractDept");
+      if (user.department && Array.from(contractDept.options).some((opt) => opt.value === user.department)) {
+        contractDept.value = user.department;
+      } else if (user.role === "admin") {
+        contractDept.value = "general";
+      }
+      $("clsSelect").value = "internal";
+      $("contractCls").value = "internal";
+    }
+
+    function showApp(user) {
+      state.user = user;
+      document.body.classList.remove("logged-out");
+      document.body.classList.add("authed");
+      renderUserChip();
+    }
+
+    async function initAppData() {
+      renderWelcome();
+      state.threadId = newThreadId();
+      state.contracts = [];
+      state.currentContractId = null;
+      state.contractDetail = null;
+      renderContractList();
+      updateModeUI();
+      try {
+        await Promise.all([loadHealth(), loadDocuments(), loadStats()]);
+        if (state.mode === "contract") await loadContracts();
+      } catch (error) {
+        if (!String(error.message).includes("登录已过期")) {
+          $("statusText").textContent = `后端连接失败：${error.message}`;
+        }
+      }
+    }
+
+    async function doLogin(event) {
+      event.preventDefault();
+      const username = $("loginUser").value.trim();
+      const password = $("loginPass").value;
+      if (!username || !password) {
+        $("loginError").textContent = "请输入用户名和密码";
+        return;
+      }
+      $("loginBtn").disabled = true;
+      $("loginError").textContent = "";
+      try {
+        const response = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || `登录失败（${response.status}）`);
+        state.token = data.token || "";
+        if (state.token) localStorage.setItem(TOKEN_KEY, state.token);
+        $("loginPass").value = "";
+        showApp(data.user);
+        await initAppData();
+      } catch (error) {
+        $("loginError").textContent = error.message || "登录失败";
+      } finally {
+        $("loginBtn").disabled = false;
+      }
+    }
+
+    async function doLogout() {
+      try { await api("/api/auth/logout", { method: "POST" }); } catch (_) { /* ignore */ }
+      clearAuth();
+      $("messages").innerHTML = "";
+      showLogin();
+    }
+
+    async function checkSession() {
+      if (!state.token) {
+        showLogin();
+        return false;
+      }
+      try {
+        const me = await api("/api/auth/me");
+        showApp(me.user || { username: "匿名", role: "admin", department: "-", clearance: "-", anonymous: true });
+        return true;
+      } catch (_) {
+        clearAuth();
+        showLogin();
+        return false;
+      }
+    }
+
+    document.addEventListener("DOMContentLoaded", async () => {
+      renderWelcome();
+      $("loginForm").addEventListener("submit", doLogin);
+      $("loginBtn").addEventListener("click", () => {});
+      $("logoutBtn").addEventListener("click", doLogout);
+      document.querySelectorAll(".demo-accounts [data-fill]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [user, pass] = btn.dataset.fill.split(":");
+          $("loginUser").value = user;
+          $("loginPass").value = pass;
+          $("loginError").textContent = "";
+          $("loginBtn").focus();
+        });
+      });
+      $("newThreadBtn").addEventListener("click", () => {
+        if (state.busy) return;
+        state.threadId = newThreadId();
+        renderWelcome();
+        $("question").focus();
+      });
+      const authed = await checkSession();
+      if (authed) await initAppData();
+
+      $("fileInput").addEventListener("change", refreshFileLabel);
+      $("uploadBtn").addEventListener("click", uploadFiles);
+      const dropzone = $("dropzone");
+      ["dragenter", "dragover"].forEach((name) => dropzone.addEventListener(name, (event) => {
+        event.preventDefault(); dropzone.classList.add("drag");
+      }));
+      ["dragleave", "drop"].forEach((name) => dropzone.addEventListener(name, (event) => {
+        event.preventDefault(); dropzone.classList.remove("drag");
+      }));
+      dropzone.addEventListener("drop", (event) => {
+        const files = Array.from(event.dataTransfer.files || []).filter((f) => /\.(txt|md|markdown|pdf|docx)$/i.test(f.name));
+        if (files.length) {
+          const transfer = new DataTransfer();
+          files.forEach((f) => transfer.items.add(f));
+          $("fileInput").files = transfer.files;
+          refreshFileLabel();
+        }
+      });
+
+      document.querySelectorAll(".mode-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          if (state.busy || state.contractBusy) return;
+          state.mode = btn.dataset.mode;
+          updateModeUI();
+          if (state.mode === "contract") {
+            loadContracts();
+          } else {
+            $("question").focus();
+          }
+        });
+      });
+      updateModeUI();
+
+      $("contractUploadBtn").addEventListener("click", uploadAndReviewContract);
+      $("contractRefreshBtn").addEventListener("click", () => loadContracts());
+      $("contractList").addEventListener("click", (event) => {
+        const item = event.target.closest("[data-contract-id]");
+        if (item) loadContractDetail(item.dataset.contractId);
+      });
+      $("contractDetail").addEventListener("click", (event) => {
+        const actionBtn = event.target.closest("[data-contract-action]");
+        if (actionBtn) {
+          const action = actionBtn.dataset.contractAction;
+          if (action === "review" && state.currentContractId) reviewContractById(state.currentContractId);
+          else if (action === "report") downloadContractReport();
+          else if (action === "delete") deleteCurrentContract();
+          return;
+        }
+        const clauseLink = event.target.closest("[data-clause-link]");
+        if (clauseLink) {
+          const clauseId = clauseLink.dataset.clauseLink;
+          const target = Array.from($("contractDetail").querySelectorAll(".clause-item")).find((item) => item.dataset.clauseId === clauseId);
+          if (target) {
+            target.open = true;
+            target.classList.add("target");
+            target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            setTimeout(() => target.classList.remove("target"), 1800);
+          }
+          return;
+        }
+        const decisionBtn = event.target.closest("[data-decision]");
+        if (decisionBtn) {
+          const card = decisionBtn.closest(".finding-card");
+          decideContractFinding(decisionBtn.dataset.finding, decisionBtn.dataset.decision, card);
+        }
+      });
+
+      $("sendBtn").addEventListener("click", () => ask($("question").value));
+      $("question").addEventListener("input", (event) => autoGrow(event.target));
+      $("question").addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && !event.shiftKey) {
+          event.preventDefault();
+          ask($("question").value);
+        }
+      });
+
+      $("messages").addEventListener("click", (event) => {
+        const chip = event.target.closest(".chip");
+        if (chip) { ask(chip.dataset.q); return; }
+        const confirmBtn = event.target.closest("[data-confirm]");
+        if (confirmBtn) {
+          const card = confirmBtn.closest(".pending-card");
+          if (card) confirmPending(card.dataset.pending, confirmBtn.dataset.confirm === "yes", card);
+          return;
+        }
+        const fbBtn = event.target.closest("[data-fb]");
+        if (fbBtn) {
+          const container = fbBtn.closest(".feedback");
+          if (container) submitFeedback(container.dataset.log, fbBtn.dataset.fb === "up", container);
+          return;
+        }
+        const ref = event.target.closest(".cite-ref");
+        if (ref) {
+          const bubble = ref.closest(".bubble");
+          const target = bubble && bubble.querySelector(`details.cite[data-cite="${ref.dataset.cite}"]`);
+          if (target) {
+            target.open = true;
+            target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
+        }
+      });
+
+      $("docsList").addEventListener("click", (event) => {
+        const button = event.target.closest("[data-delete]");
+        if (button) deleteDoc(button.dataset.delete);
+      });
+    });
+  </script>
+</body>
+</html>

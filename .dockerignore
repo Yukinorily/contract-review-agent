@@ -1,0 +1,12 @@
+.venv/
+.git/
+.github/
+data/
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+tests/
+README.md
+ROADMAP.md
+JD-GAP-ANALYSIS.md

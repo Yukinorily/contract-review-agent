@@ -1,0 +1,26 @@
+[
+  {
+    "file": "software_procurement_risky.md",
+    "contract_type": "purchase_service",
+    "stance": "party_a",
+    "description": "含 6 类典型风险：60% 预付、甲方逾期违约金过高、责任无限/对乙方免责、定制成果归乙方、自动续约无通知、境外仲裁与法律",
+    "expected_rules": ["R03", "R04", "R05", "R06", "R08", "R09"],
+    "expected_missing": []
+  },
+  {
+    "file": "service_contract_missing.md",
+    "contract_type": "purchase_service",
+    "stance": "party_a",
+    "description": "缺少知识产权与保密/数据保护条款，其余条款较完整",
+    "expected_rules": ["R06", "R07"],
+    "expected_missing": ["R06", "R07"]
+  },
+  {
+    "file": "software_procurement_clean.md",
+    "contract_type": "purchase_service",
+    "stance": "party_a",
+    "description": "条款较完整、风险较低的对照合同（用于观察误报）",
+    "expected_rules": [],
+    "expected_missing": []
+  }
+]

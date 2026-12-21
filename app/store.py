@@ -1,0 +1,1331 @@
+"""SQLite persistence for documents, chunks and index metadata (stdlib only)."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS documents (
+    id TEXT PRIMARY KEY,
+    filename TEXT NOT NULL,
+    mime TEXT,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    sha256 TEXT NOT NULL UNIQUE,
+    num_chunks INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    department TEXT NOT NULL DEFAULT 'general',
+    classification TEXT NOT NULL DEFAULT 'internal',
+    uploaded_by TEXT NOT NULL DEFAULT 'system'
+);
+CREATE TABLE IF NOT EXISTS chunks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    chunk_index INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    page INTEGER,
+    section TEXT,
+    char_count INTEGER NOT NULL DEFAULT 0,
+    tokens_json TEXT NOT NULL,
+    vector_json TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON chunks(doc_id);
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tickets (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    priority TEXT NOT NULL DEFAULT 'P2',
+    status TEXT NOT NULL DEFAULT 'open',
+    requester TEXT NOT NULL DEFAULT 'demo-user',
+    created_at TEXT NOT NULL,
+    department TEXT NOT NULL DEFAULT 'engineering'
+);
+CREATE TABLE IF NOT EXISTS pending_actions (
+    id TEXT PRIMARY KEY,
+    tool TEXT NOT NULL,
+    args_json TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'demo-user',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    result_json TEXT,
+    thread_id TEXT,
+    tool_call_id TEXT
+);
+CREATE TABLE IF NOT EXISTS agent_threads (
+    thread_id TEXT PRIMARY KEY,
+    actor TEXT NOT NULL,
+    messages_json TEXT NOT NULL,
+    citations_json TEXT NOT NULL DEFAULT '[]',
+    pending_id TEXT,
+    status TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS users (
+    username TEXT PRIMARY KEY,
+    password_hash TEXT NOT NULL,
+    display_name TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'member',
+    department TEXT NOT NULL DEFAULT 'general',
+    clearance TEXT NOT NULL DEFAULT 'internal',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'demo-user',
+    action TEXT NOT NULL,
+    payload_json TEXT,
+    outcome TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS query_logs (
+    id TEXT PRIMARY KEY,
+    ts TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'demo-user',
+    prompt_version TEXT,
+    question TEXT NOT NULL,
+    mode TEXT,
+    status TEXT,
+    model TEXT,
+    embedding_model TEXT,
+    latency_ms REAL NOT NULL DEFAULT 0,
+    retrieval_ms REAL,
+    generation_ms REAL,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cost REAL NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'CNY',
+    steps INTEGER NOT NULL DEFAULT 0,
+    tool_calls INTEGER NOT NULL DEFAULT 0,
+    citations_count INTEGER NOT NULL DEFAULT 0,
+    warning TEXT,
+    feedback TEXT,
+    feedback_comment TEXT,
+    meta_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_query_logs_ts ON query_logs(ts);
+CREATE INDEX IF NOT EXISTS idx_query_logs_kind ON query_logs(kind);
+CREATE TABLE IF NOT EXISTS contracts (
+    id TEXT PRIMARY KEY,
+    filename TEXT NOT NULL,
+    contract_type TEXT NOT NULL DEFAULT 'purchase_service',
+    stance TEXT NOT NULL DEFAULT 'party_a',
+    department TEXT NOT NULL DEFAULT 'general',
+    classification TEXT NOT NULL DEFAULT 'internal',
+    uploaded_by TEXT NOT NULL DEFAULT 'system',
+    sha256 TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    page_count INTEGER NOT NULL DEFAULT 1,
+    clause_count INTEGER NOT NULL DEFAULT 0,
+    parse_mode TEXT NOT NULL DEFAULT 'clause',
+    full_text TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_contracts_created ON contracts(created_at);
+CREATE TABLE IF NOT EXISTS contract_clauses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    contract_id TEXT NOT NULL,
+    clause_id TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    heading TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    page INTEGER,
+    char_start INTEGER NOT NULL DEFAULT 0,
+    char_end INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_contract_clauses_contract ON contract_clauses(contract_id);
+CREATE TABLE IF NOT EXISTS contract_reviews (
+    id TEXT PRIMARY KEY,
+    contract_id TEXT NOT NULL,
+    playbook_version TEXT NOT NULL,
+    prompt_version TEXT,
+    mode TEXT NOT NULL,
+    status TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    model TEXT,
+    latency_ms REAL NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cost REAL NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'CNY',
+    warning TEXT,
+    dropped_unverified INTEGER NOT NULL DEFAULT 0,
+    log_id TEXT,
+    created_by TEXT NOT NULL DEFAULT 'system',
+    created_at TEXT NOT NULL,
+    meta_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_contract_reviews_contract ON contract_reviews(contract_id);
+CREATE TABLE IF NOT EXISTS contract_findings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    review_id TEXT NOT NULL,
+    contract_id TEXT NOT NULL,
+    rule_id TEXT NOT NULL,
+    rule_title TEXT NOT NULL DEFAULT '',
+    severity TEXT NOT NULL DEFAULT 'medium',
+    category TEXT NOT NULL DEFAULT 'semantic',
+    clause_id TEXT,
+    heading TEXT,
+    quote TEXT NOT NULL DEFAULT '',
+    issue TEXT NOT NULL DEFAULT '',
+    suggestion TEXT NOT NULL DEFAULT '',
+    confidence REAL NOT NULL DEFAULT 0.5,
+    source TEXT NOT NULL DEFAULT 'llm',
+    decision TEXT NOT NULL DEFAULT 'pending',
+    decision_note TEXT,
+    decided_by TEXT,
+    decided_at TEXT,
+    meta_json TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_contract_findings_review ON contract_findings(review_id);
+CREATE INDEX IF NOT EXISTS idx_contract_findings_contract ON contract_findings(contract_id);
+"""
+
+
+def connect(db_path: Path) -> sqlite3.Connection:
+    db_path = Path(db_path)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(str(db_path), timeout=10)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
+
+
+def _ensure_column(connection: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+    existing = {row["name"] for row in connection.execute(f"PRAGMA table_info({table})")}
+    if column not in existing:
+        connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+
+
+def init_db(db_path: Path) -> None:
+    with connect(db_path) as connection:
+        connection.executescript(SCHEMA)
+        # Lightweight in-place migrations for databases created by earlier versions.
+        _ensure_column(connection, "documents", "department", "TEXT NOT NULL DEFAULT 'general'")
+        _ensure_column(connection, "documents", "classification", "TEXT NOT NULL DEFAULT 'internal'")
+        _ensure_column(connection, "documents", "uploaded_by", "TEXT NOT NULL DEFAULT 'system'")
+        _ensure_column(connection, "tickets", "department", "TEXT NOT NULL DEFAULT 'engineering'")
+        _ensure_column(connection, "pending_actions", "thread_id", "TEXT")
+        _ensure_column(connection, "pending_actions", "tool_call_id", "TEXT")
+
+
+def get_meta(db_path: Path, key: str) -> str | None:
+    with connect(db_path) as connection:
+        row = connection.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else None
+
+
+def set_meta(db_path: Path, key: str, value: str) -> None:
+    with connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+
+def list_documents(
+    db_path: Path,
+    *,
+    departments: list[str] | None = None,
+    classifications: list[str] | None = None,
+) -> list[dict]:
+    """List documents, optionally limited to visible departments/classifications."""
+    clauses: list[str] = []
+    params: list = []
+    if departments is not None:
+        if not departments:
+            return []
+        clauses.append(f"department IN ({', '.join('?' for _ in departments)})")
+        params.extend(departments)
+    if classifications is not None:
+        if not classifications:
+            return []
+        clauses.append(f"classification IN ({', '.join('?' for _ in classifications)})")
+        params.extend(classifications)
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT id, filename, mime, size_bytes, sha256, num_chunks, created_at, "
+            "department, classification, uploaded_by "
+            f"FROM documents {where}ORDER BY created_at DESC, id DESC",
+            params,
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_document(db_path: Path, doc_id: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def get_document_by_sha(db_path: Path, sha256: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute("SELECT * FROM documents WHERE sha256 = ?", (sha256,)).fetchone()
+    return dict(row) if row else None
+
+
+def insert_document(db_path: Path, document: dict, chunks: list[dict]) -> list[int]:
+    """Insert a document and its chunks; returns chunk ids ordered by chunk_index."""
+    with connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO documents (id, filename, mime, size_bytes, sha256, num_chunks, created_at, "
+            "department, classification, uploaded_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                document["id"],
+                document["filename"],
+                document["mime"],
+                document["size_bytes"],
+                document["sha256"],
+                document["num_chunks"],
+                document["created_at"],
+                document.get("department") or "general",
+                document.get("classification") or "internal",
+                document.get("uploaded_by") or "system",
+            ),
+        )
+        connection.executemany(
+            "INSERT INTO chunks (doc_id, chunk_index, content, page, section, char_count, tokens_json, vector_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    chunk["doc_id"],
+                    chunk["chunk_index"],
+                    chunk["content"],
+                    chunk["page"],
+                    chunk["section"],
+                    chunk["char_count"],
+                    json.dumps(chunk["tokens"], ensure_ascii=False),
+                    "[]",
+                )
+                for chunk in chunks
+            ],
+        )
+        rows = connection.execute(
+            "SELECT id FROM chunks WHERE doc_id = ? ORDER BY chunk_index", (document["id"],)
+        ).fetchall()
+    return [int(row["id"]) for row in rows]
+
+
+def delete_document(db_path: Path, doc_id: str) -> bool:
+    with connect(db_path) as connection:
+        connection.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
+        cursor = connection.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+        return cursor.rowcount > 0
+
+
+def fetch_all_chunks(db_path: Path) -> list[dict]:
+    """Load chunks for BM25 and result assembly (fine for an MVP corpus)."""
+    return fetch_chunks(db_path)
+
+
+def fetch_chunks(
+    db_path: Path,
+    *,
+    departments: list[str] | None = None,
+    classifications: list[str] | None = None,
+) -> list[dict]:
+    """Load chunks joined with document ACL columns, optionally filtered.
+
+    The BM25 side must be restricted to the same visible set as Qdrant, otherwise
+    restricted documents could still leak through lexical retrieval.
+    """
+    clauses: list[str] = []
+    params: list = []
+    if departments is not None:
+        if not departments:
+            return []
+        clauses.append(f"d.department IN ({', '.join('?' for _ in departments)})")
+        params.extend(departments)
+    if classifications is not None:
+        if not classifications:
+            return []
+        clauses.append(f"d.classification IN ({', '.join('?' for _ in classifications)})")
+        params.extend(classifications)
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT c.id, c.doc_id, c.chunk_index, c.content, c.page, c.section, "
+            "c.tokens_json, d.filename, d.department, d.classification, d.uploaded_by "
+            "FROM chunks c JOIN documents d ON d.id = c.doc_id "
+            f"{where}ORDER BY c.id",
+            params,
+        ).fetchall()
+    chunks: list[dict] = []
+    for row in rows:
+        item = dict(row)
+        item["id"] = int(item["id"])
+        item["tokens"] = json.loads(item.pop("tokens_json"))
+        chunks.append(item)
+    return chunks
+
+
+def corpus_stats(db_path: Path) -> dict:
+    with connect(db_path) as connection:
+        documents = connection.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+        chunks = connection.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+    return {"documents": documents, "chunks": chunks}
+
+
+# --------------------------------------------------------------------------
+# v0.4 Agent tables: demo tickets, human-confirmation pending actions, audit
+# --------------------------------------------------------------------------
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(moment: datetime) -> str:
+    return moment.isoformat(timespec="seconds")
+
+
+DEMO_TICKETS = [
+    {
+        "id": "INC-1001",
+        "title": "VPN 无法连接（远程办公）",
+        "description": "员工反馈在家连接 VPN 时提示 MFA 超时，已尝试重启客户端。",
+        "priority": "P2",
+        "status": "open",
+        "requester": "张伟",
+    },
+    {
+        "id": "INC-1002",
+        "title": "生产发布后接口延迟升高",
+        "description": "灰度 5% 后 P95 延迟从 180ms 升至 420ms，等待回滚决策。",
+        "priority": "P1",
+        "status": "in_progress",
+        "requester": "李娜",
+    },
+    {
+        "id": "INC-1003",
+        "title": "代码仓库写权限申请被退回",
+        "description": "缺少直属主管审批，需要补充审批后重新提交。",
+        "priority": "P3",
+        "status": "closed",
+        "requester": "王强",
+    },
+]
+
+
+def seed_demo_tickets(db_path: Path) -> None:
+    """Insert demo tickets only when the tickets table is empty."""
+    with connect(db_path) as connection:
+        existing = connection.execute("SELECT COUNT(*) FROM tickets").fetchone()[0]
+        if existing:
+            return
+        now = _iso(_now())
+        connection.executemany(
+            "INSERT INTO tickets (id, title, description, priority, status, requester, created_at, department) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    item["id"],
+                    item["title"],
+                    item["description"],
+                    item["priority"],
+                    item["status"],
+                    item["requester"],
+                    now,
+                    item.get("department") or "engineering",
+                )
+                for item in DEMO_TICKETS
+            ],
+        )
+
+
+def list_tickets(
+    db_path: Path,
+    limit: int = 50,
+    *,
+    departments: list[str] | None = None,
+) -> list[dict]:
+    clauses: list[str] = []
+    params: list = []
+    if departments is not None:
+        if not departments:
+            return []
+        clauses.append(f"department IN ({', '.join('?' for _ in departments)})")
+        params.extend(departments)
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    params.append(max(1, int(limit)))
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            f"SELECT * FROM tickets {where}ORDER BY created_at DESC, id DESC LIMIT ?", params
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_ticket(db_path: Path, ticket_id: str) -> dict | None:
+    ticket_id = str(ticket_id or "").strip().upper()
+    if not ticket_id:
+        return None
+    with connect(db_path) as connection:
+        row = connection.execute("SELECT * FROM tickets WHERE id = ?", (ticket_id,)).fetchone()
+    return dict(row) if row else None
+
+
+def _insert_ticket(
+    connection: sqlite3.Connection,
+    *,
+    title: str,
+    description: str = "",
+    priority: str = "P2",
+    requester: str = "demo-user",
+    department: str = "engineering",
+) -> dict:
+    title = str(title or "").strip()
+    if not title:
+        raise ValueError("工单标题不能为空")
+    if len(title) > 120:
+        raise ValueError("工单标题不能超过 120 字")
+    description = str(description or "").strip()
+    if len(description) > 2000:
+        raise ValueError("工单描述不能超过 2000 字")
+    priority = str(priority or "P2").strip().upper()
+    if priority not in {"P1", "P2", "P3"}:
+        raise ValueError("工单优先级只能是 P1 / P2 / P3")
+    requester = str(requester or "demo-user").strip()[:60] or "demo-user"
+    department = str(department or "engineering").strip().lower()[:32] or "engineering"
+
+    row = connection.execute(
+        "SELECT MAX(CAST(SUBSTR(id, 5) AS INTEGER)) AS n FROM tickets WHERE id LIKE 'INC-%'"
+    ).fetchone()
+    next_number = max(int(row["n"] or 0), 1000) + 1
+    ticket = {
+        "id": f"INC-{next_number}",
+        "title": title,
+        "description": description,
+        "priority": priority,
+        "status": "open",
+        "requester": requester,
+        "created_at": _iso(_now()),
+        "department": department,
+    }
+    connection.execute(
+        "INSERT INTO tickets (id, title, description, priority, status, requester, created_at, department) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            ticket["id"],
+            ticket["title"],
+            ticket["description"],
+            ticket["priority"],
+            ticket["status"],
+            ticket["requester"],
+            ticket["created_at"],
+            ticket["department"],
+        ),
+    )
+    return ticket
+
+
+def create_ticket(
+    db_path: Path,
+    *,
+    title: str,
+    description: str = "",
+    priority: str = "P2",
+    requester: str = "demo-user",
+    department: str = "engineering",
+) -> dict:
+    """Direct ticket creation (used by confirmation flow and tests)."""
+    with connect(db_path) as connection:
+        ticket = _insert_ticket(
+            connection,
+            title=title,
+            description=description,
+            priority=priority,
+            requester=requester,
+            department=department,
+        )
+    return ticket
+
+
+def _audit_in_connection(
+    connection: sqlite3.Connection,
+    actor: str,
+    action: str,
+    payload: dict | None,
+    outcome: str,
+) -> None:
+    connection.execute(
+        "INSERT INTO audit_log (ts, actor, action, payload_json, outcome) VALUES (?, ?, ?, ?, ?)",
+        (
+            _iso(_now()),
+            (actor or "demo-user")[:60],
+            action,
+            json.dumps(payload or {}, ensure_ascii=False),
+            outcome,
+        ),
+    )
+
+
+def audit(db_path: Path, actor: str, action: str, payload: dict | None, outcome: str) -> None:
+    with connect(db_path) as connection:
+        _audit_in_connection(connection, actor, action, payload, outcome)
+
+
+def list_audit(db_path: Path, limit: int = 50) -> list[dict]:
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (max(1, int(limit)),)
+        ).fetchall()
+    items = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["payload"] = json.loads(item.pop("payload_json") or "{}")
+        except ValueError:
+            item["payload"] = {}
+            item.pop("payload_json", None)
+        items.append(item)
+    return items
+
+
+def create_pending_action(
+    db_path: Path,
+    *,
+    tool: str,
+    args: dict,
+    actor: str = "demo-user",
+    ttl_seconds: int = 600,
+    thread_id: str | None = None,
+    tool_call_id: str | None = None,
+) -> dict:
+    """Persist a write action awaiting explicit human confirmation (never executed yet)."""
+    now = _now()
+    pending = {
+        "id": f"conf_{uuid.uuid4().hex[:16]}",
+        "tool": tool,
+        "args": args,
+        "actor": (actor or "demo-user")[:60],
+        "status": "pending",
+        "created_at": _iso(now),
+        "expires_at": _iso(now + timedelta(seconds=max(30, int(ttl_seconds)))),
+        "thread_id": thread_id,
+        "tool_call_id": tool_call_id,
+    }
+    with connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO pending_actions "
+            "(id, tool, args_json, actor, status, created_at, expires_at, thread_id, tool_call_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                pending["id"],
+                pending["tool"],
+                json.dumps(args, ensure_ascii=False),
+                pending["actor"],
+                pending["status"],
+                pending["created_at"],
+                pending["expires_at"],
+                pending.get("thread_id"),
+                pending.get("tool_call_id"),
+            ),
+        )
+    return pending
+
+
+def get_pending_action(db_path: Path, confirmation_id: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM pending_actions WHERE id = ?", (confirmation_id,)
+        ).fetchone()
+    if not row:
+        return None
+    item = dict(row)
+    item["args"] = json.loads(item.pop("args_json"))
+    result_json = item.pop("result_json")
+    item["result"] = json.loads(result_json) if result_json else None
+    return item
+
+
+def confirm_action(
+    db_path: Path,
+    confirmation_id: str,
+    approve: bool,
+    actor: str | None = None,
+) -> dict:
+    """Approve or reject a pending write action exactly once (idempotent on re-read)."""
+    confirmation_id = str(confirmation_id or "").strip()
+    now = _now()
+    with connect(db_path) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute(
+            "SELECT * FROM pending_actions WHERE id = ?", (confirmation_id,)
+        ).fetchone()
+        if row is None:
+            return {"status": "not_found", "id": confirmation_id}
+        action = dict(row)
+        status = action["status"]
+        if status == "approved":
+            result = json.loads(action["result_json"]) if action["result_json"] else None
+            return {
+                "status": "already_approved",
+                "id": confirmation_id,
+                "tool": action["tool"],
+                "result": result,
+                "ticket": (result or {}).get("ticket"),
+                "thread_id": action.get("thread_id"),
+                "tool_call_id": action.get("tool_call_id"),
+                "action_actor": action.get("actor"),
+            }
+        if status in {"rejected", "expired", "expired"}:
+            return {
+                "status": status,
+                "id": confirmation_id,
+                "tool": action["tool"],
+                "thread_id": action.get("thread_id"),
+                "tool_call_id": action.get("tool_call_id"),
+                "action_actor": action.get("actor"),
+            }
+        if now > datetime.fromisoformat(action["expires_at"]):
+            connection.execute(
+                "UPDATE pending_actions SET status = 'expired' WHERE id = ?", (confirmation_id,)
+            )
+            _audit_in_connection(
+                connection,
+                actor or action["actor"],
+                "confirm_action",
+                {"confirmation_id": confirmation_id, "approve": approve},
+                "expired",
+            )
+            return {
+                "status": "expired",
+                "id": confirmation_id,
+                "tool": action["tool"],
+                "thread_id": action.get("thread_id"),
+                "tool_call_id": action.get("tool_call_id"),
+                "action_actor": action.get("actor"),
+            }
+
+        conf_actor = (actor or action["actor"] or "demo-user")[:60]
+        if not approve:
+            connection.execute(
+                "UPDATE pending_actions SET status = 'rejected' WHERE id = ?", (confirmation_id,)
+            )
+            _audit_in_connection(
+                connection,
+                conf_actor,
+                "confirm_action",
+                {"confirmation_id": confirmation_id, "tool": action["tool"], "approve": False},
+                "rejected",
+            )
+            return {
+                "status": "rejected",
+                "id": confirmation_id,
+                "tool": action["tool"],
+                "thread_id": action.get("thread_id"),
+                "tool_call_id": action.get("tool_call_id"),
+                "action_actor": action.get("actor"),
+            }
+
+        args = json.loads(action["args_json"])
+        if action["tool"] != "create_ticket":
+            connection.execute(
+                "UPDATE pending_actions SET status = 'rejected' WHERE id = ?", (confirmation_id,)
+            )
+            _audit_in_connection(
+                connection,
+                conf_actor,
+                "confirm_action",
+                {"confirmation_id": confirmation_id, "tool": action["tool"], "approve": True},
+                "unsupported_tool",
+            )
+            return {
+                "status": "unsupported_tool",
+                "id": confirmation_id,
+                "tool": action["tool"],
+            }
+        ticket = _insert_ticket(
+            connection,
+            title=args.get("title", ""),
+            description=args.get("description", ""),
+            priority=args.get("priority", "P2"),
+            requester=action["actor"],
+            department=args.get("department", "engineering"),
+        )
+        result = {"ticket": ticket}
+        connection.execute(
+            "UPDATE pending_actions SET status = 'approved', result_json = ? WHERE id = ?",
+            (json.dumps(result, ensure_ascii=False), confirmation_id),
+        )
+        _audit_in_connection(
+            connection,
+            conf_actor,
+            "create_ticket",
+            {"confirmation_id": confirmation_id, "args": args},
+            f"approved:{ticket['id']}",
+        )
+        return {
+            "status": "approved",
+            "id": confirmation_id,
+            "tool": action["tool"],
+            "result": result,
+            "ticket": ticket,
+            "thread_id": action.get("thread_id"),
+            "tool_call_id": action.get("tool_call_id"),
+            "action_actor": action.get("actor"),
+        }
+
+
+# --------------------------------------------------------------------------
+# v0.4.1 engineering: query logs, token/cost accounting, user feedback, stats
+# --------------------------------------------------------------------------
+
+_QLOG_COLUMNS = (
+    "id", "ts", "kind", "actor", "prompt_version", "question", "mode", "status",
+    "model", "embedding_model", "latency_ms", "retrieval_ms", "generation_ms",
+    "input_tokens", "output_tokens", "cost", "currency", "steps", "tool_calls",
+    "citations_count", "warning", "feedback", "feedback_comment", "meta_json",
+)
+
+
+def insert_query_log(db_path: Path, entry: dict) -> str:
+    log_id = "q_" + uuid.uuid4().hex[:16]
+    values = {
+        "id": log_id,
+        "ts": _iso(_now()),
+        "kind": entry.get("kind") or "rag",
+        "actor": (entry.get("actor") or "demo-user")[:60],
+        "prompt_version": entry.get("prompt_version"),
+        "question": str(entry.get("question") or "")[:500],
+        "mode": entry.get("mode"),
+        "status": entry.get("status"),
+        "model": entry.get("model"),
+        "embedding_model": entry.get("embedding_model"),
+        "latency_ms": float(entry.get("latency_ms") or 0.0),
+        "retrieval_ms": entry.get("retrieval_ms"),
+        "generation_ms": entry.get("generation_ms"),
+        "input_tokens": int(entry.get("input_tokens") or 0),
+        "output_tokens": int(entry.get("output_tokens") or 0),
+        "cost": float(entry.get("cost") or 0.0),
+        "currency": entry.get("currency") or "CNY",
+        "steps": int(entry.get("steps") or 0),
+        "tool_calls": int(entry.get("tool_calls") or 0),
+        "citations_count": int(entry.get("citations_count") or 0),
+        "warning": (str(entry["warning"])[:500] if entry.get("warning") else None),
+        "feedback": None,
+        "feedback_comment": None,
+        "meta_json": json.dumps(entry.get("meta") or {}, ensure_ascii=False),
+    }
+    placeholders = ", ".join("?" for _ in _QLOG_COLUMNS)
+    with connect(db_path) as connection:
+        connection.execute(
+            f"INSERT INTO query_logs ({', '.join(_QLOG_COLUMNS)}) VALUES ({placeholders})",
+            tuple(values[column] for column in _QLOG_COLUMNS),
+        )
+    return log_id
+
+
+def _decode_query_log(row: sqlite3.Row) -> dict:
+    item = dict(row)
+    meta_json = item.pop("meta_json", None)
+    try:
+        item["meta"] = json.loads(meta_json) if meta_json else {}
+    except ValueError:
+        item["meta"] = {}
+    return item
+
+
+def get_query_log(db_path: Path, log_id: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute("SELECT * FROM query_logs WHERE id = ?", (log_id,)).fetchone()
+    return _decode_query_log(row) if row else None
+
+
+def list_query_logs(db_path: Path, limit: int = 20) -> list[dict]:
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT * FROM query_logs ORDER BY ts DESC, id DESC LIMIT ?", (max(1, int(limit)),)
+        ).fetchall()
+    return [_decode_query_log(row) for row in rows]
+
+
+def add_query_feedback(db_path: Path, log_id: str, helpful: bool, comment: str | None = None) -> bool:
+    with connect(db_path) as connection:
+        cursor = connection.execute(
+            "UPDATE query_logs SET feedback = ?, feedback_comment = ? WHERE id = ?",
+            ("up" if helpful else "down", (comment or "").strip()[:500] or None, log_id),
+        )
+        return cursor.rowcount > 0
+
+
+def _percentile(ordered: list[float], ratio: float) -> float:
+    if not ordered:
+        return 0.0
+    if len(ordered) == 1:
+        return ordered[0]
+    position = (len(ordered) - 1) * ratio
+    lower = int(position)
+    upper = min(lower + 1, len(ordered) - 1)
+    fraction = position - lower
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * fraction
+
+
+def query_stats(db_path: Path) -> dict:
+    """Aggregate all recorded RAG/Agent requests for the lightweight ops view."""
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT kind, mode, status, latency_ms, input_tokens, output_tokens, cost, "
+            "citations_count, warning, feedback FROM query_logs"
+        ).fetchall()
+
+    total = len(rows)
+    latencies = sorted(float(row["latency_ms"] or 0.0) for row in rows)
+    by_kind: dict[str, int] = {}
+    by_mode: dict[str, int] = {}
+    by_status: dict[str, int] = {}
+    feedback = {"up": 0, "down": 0}
+    warning_count = 0
+    input_tokens = output_tokens = citations_total = 0
+    cost_total = 0.0
+    for row in rows:
+        by_kind[row["kind"]] = by_kind.get(row["kind"], 0) + 1
+        by_mode[row["mode"] or "unknown"] = by_mode.get(row["mode"] or "unknown", 0) + 1
+        by_status[row["status"] or "unknown"] = by_status.get(row["status"] or "unknown", 0) + 1
+        if row["feedback"] in feedback:
+            feedback[row["feedback"]] += 1
+        if row["warning"]:
+            warning_count += 1
+        input_tokens += int(row["input_tokens"] or 0)
+        output_tokens += int(row["output_tokens"] or 0)
+        cost_total += float(row["cost"] or 0.0)
+        citations_total += int(row["citations_count"] or 0)
+
+    fb_total = feedback["up"] + feedback["down"]
+    return {
+        "total_requests": total,
+        "by_kind": by_kind,
+        "by_mode": by_mode,
+        "by_status": by_status,
+        "latency_ms": {
+            "avg": round(sum(latencies) / total, 1) if total else 0.0,
+            "p50": round(_percentile(latencies, 0.50), 1),
+            "p95": round(_percentile(latencies, 0.95), 1),
+            "max": round(latencies[-1], 1) if latencies else 0.0,
+        },
+        "tokens": {"input": input_tokens, "output": output_tokens},
+        "estimated_cost": round(cost_total, 6),
+        "citations_total": citations_total,
+        "warning_count": warning_count,
+        "feedback": {
+            "up": feedback["up"],
+            "down": feedback["down"],
+            "positive_rate": round(feedback["up"] / fb_total, 3) if fb_total else None,
+        },
+    }
+
+
+def usage_since(db_path: Path, since_iso: str) -> dict:
+    """Aggregate request count/tokens/cost since an ISO timestamp (for daily budgets)."""
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT COUNT(*) AS requests, "
+            "COALESCE(SUM(input_tokens), 0) AS input_tokens, "
+            "COALESCE(SUM(output_tokens), 0) AS output_tokens, "
+            "COALESCE(SUM(cost), 0) AS cost "
+            "FROM query_logs WHERE ts >= ?",
+            (since_iso,),
+        ).fetchone()
+    return {
+        "requests": int(row["requests"] or 0),
+        "input_tokens": int(row["input_tokens"] or 0),
+        "output_tokens": int(row["output_tokens"] or 0),
+        "cost": round(float(row["cost"] or 0.0), 6),
+    }
+
+
+# --------------------------------------------------------------------------
+# v0.5 identity: users + hashed session tokens
+# --------------------------------------------------------------------------
+
+def count_users(db_path: Path) -> int:
+    with connect(db_path) as connection:
+        return int(connection.execute("SELECT COUNT(*) FROM users").fetchone()[0])
+
+
+def create_user(
+    db_path: Path,
+    *,
+    username: str,
+    password_hash: str,
+    display_name: str = "",
+    role: str = "member",
+    department: str = "general",
+    clearance: str = "internal",
+    active: bool = True,
+) -> dict:
+    username = str(username or "").strip().lower()
+    if not username:
+        raise ValueError("用户名不能为空")
+    with connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO users (username, password_hash, display_name, role, department, clearance, active, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                username,
+                password_hash,
+                display_name or username,
+                role,
+                department,
+                clearance,
+                1 if active else 0,
+                _iso(_now()),
+            ),
+        )
+    return get_user(db_path, username)
+
+
+def get_user(db_path: Path, username: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM users WHERE username = ?", (str(username or "").strip().lower(),)
+        ).fetchone()
+    if not row:
+        return None
+    item = dict(row)
+    item["active"] = bool(item.get("active"))
+    return item
+
+
+def insert_session(db_path: Path, token_hash: str, username: str, expires_at: str) -> None:
+    with connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO sessions (token_hash, username, created_at, expires_at) VALUES (?, ?, ?, ?)",
+            (token_hash, username, _iso(_now()), expires_at),
+        )
+
+
+def get_session(db_path: Path, token_hash: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM sessions WHERE token_hash = ?", (token_hash,)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def delete_session(db_path: Path, token_hash: str) -> None:
+    with connect(db_path) as connection:
+        connection.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+
+
+# --------------------------------------------------------------------------
+# v0.5 multi-turn agent threads (durable conversation state per thread)
+# --------------------------------------------------------------------------
+
+def get_thread(db_path: Path, thread_id: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM agent_threads WHERE thread_id = ?", (str(thread_id or ""),)
+        ).fetchone()
+    if not row:
+        return None
+    item = dict(row)
+    item["messages"] = json.loads(item.pop("messages_json") or "[]")
+    item["citations"] = json.loads(item.pop("citations_json") or "[]")
+    return item
+
+
+def save_thread(
+    db_path: Path,
+    *,
+    thread_id: str,
+    actor: str,
+    messages: list[dict],
+    citations: list[dict],
+    pending_id: str | None = None,
+    status: str | None = None,
+) -> None:
+    now = _iso(_now())
+    messages_json = json.dumps(messages, ensure_ascii=False)
+    citations_json = json.dumps(citations, ensure_ascii=False)
+    with connect(db_path) as connection:
+        existing = connection.execute(
+            "SELECT created_at FROM agent_threads WHERE thread_id = ?", (thread_id,)
+        ).fetchone()
+        if existing:
+            connection.execute(
+                "UPDATE agent_threads SET actor = ?, messages_json = ?, citations_json = ?, "
+                "pending_id = ?, status = ?, updated_at = ? WHERE thread_id = ?",
+                (actor, messages_json, citations_json, pending_id, status, now, thread_id),
+            )
+        else:
+            connection.execute(
+                "INSERT INTO agent_threads "
+                "(thread_id, actor, messages_json, citations_json, pending_id, status, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (thread_id, actor, messages_json, citations_json, pending_id, status, now, now),
+            )
+
+
+# --------------------------------------------------------------------------
+# v0.6 contract review: contracts, clauses, reviews, findings + reviewer decisions
+# --------------------------------------------------------------------------
+
+def insert_contract(db_path: Path, contract: dict, clauses: list[dict]) -> None:
+    with connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO contracts (id, filename, contract_type, stance, department, classification, "
+            "uploaded_by, sha256, size_bytes, page_count, clause_count, parse_mode, full_text, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                contract["id"],
+                contract["filename"],
+                contract.get("contract_type") or "purchase_service",
+                contract.get("stance") or "party_a",
+                contract.get("department") or "general",
+                contract.get("classification") or "internal",
+                contract.get("uploaded_by") or "system",
+                contract["sha256"],
+                int(contract.get("size_bytes") or 0),
+                int(contract.get("page_count") or 1),
+                int(contract.get("clause_count") or len(clauses)),
+                contract.get("parse_mode") or "clause",
+                contract["full_text"],
+                contract["created_at"],
+            ),
+        )
+        if clauses:
+            connection.executemany(
+                "INSERT INTO contract_clauses (contract_id, clause_id, idx, heading, content, page, char_start, char_end) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (
+                        contract["id"],
+                        clause["clause_id"],
+                        int(clause["idx"]),
+                        clause.get("heading") or "",
+                        clause["content"],
+                        clause.get("page"),
+                        int(clause.get("char_start") or 0),
+                        int(clause.get("char_end") or 0),
+                    )
+                    for clause in clauses
+                ],
+            )
+
+
+def get_contract(db_path: Path, contract_id: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM contracts WHERE id = ?", (str(contract_id or ""),)
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def list_contracts(
+    db_path: Path,
+    *,
+    departments: list[str] | None = None,
+    classifications: list[str] | None = None,
+) -> list[dict]:
+    clauses: list[str] = []
+    params: list = []
+    if departments is not None:
+        if not departments:
+            return []
+        clauses.append(f"department IN ({', '.join('?' for _ in departments)})")
+        params.extend(departments)
+    if classifications is not None:
+        if not classifications:
+            return []
+        clauses.append(f"classification IN ({', '.join('?' for _ in classifications)})")
+        params.extend(classifications)
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT id, filename, contract_type, stance, department, classification, uploaded_by, "
+            "sha256, size_bytes, page_count, clause_count, parse_mode, created_at "
+            f"FROM contracts {where}ORDER BY created_at DESC, id DESC",
+            params,
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def delete_contract(db_path: Path, contract_id: str) -> bool:
+    with connect(db_path) as connection:
+        connection.execute("DELETE FROM contract_findings WHERE contract_id = ?", (contract_id,))
+        connection.execute("DELETE FROM contract_reviews WHERE contract_id = ?", (contract_id,))
+        connection.execute("DELETE FROM contract_clauses WHERE contract_id = ?", (contract_id,))
+        cursor = connection.execute("DELETE FROM contracts WHERE id = ?", (contract_id,))
+        return cursor.rowcount > 0
+
+
+def get_contract_clauses(db_path: Path, contract_id: str) -> list[dict]:
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT * FROM contract_clauses WHERE contract_id = ? ORDER BY idx",
+            (contract_id,),
+        ).fetchall()
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["idx"] = int(item.get("idx") or 0)
+        items.append(item)
+    return items
+
+
+def insert_contract_review(db_path: Path, review: dict) -> None:
+    with connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO contract_reviews (id, contract_id, playbook_version, prompt_version, mode, status, "
+            "summary, model, latency_ms, input_tokens, output_tokens, cost, currency, warning, "
+            "dropped_unverified, log_id, created_by, created_at, meta_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                review["id"],
+                review["contract_id"],
+                review["playbook_version"],
+                review.get("prompt_version"),
+                review["mode"],
+                review["status"],
+                review.get("summary") or "",
+                review.get("model"),
+                float(review.get("latency_ms") or 0.0),
+                int(review.get("input_tokens") or 0),
+                int(review.get("output_tokens") or 0),
+                float(review.get("cost") or 0.0),
+                review.get("currency") or "CNY",
+                review.get("warning"),
+                int(review.get("dropped_unverified") or 0),
+                review.get("log_id"),
+                review.get("created_by") or "system",
+                review["created_at"],
+                json.dumps(review.get("meta") or {}, ensure_ascii=False),
+            ),
+        )
+
+
+def _decode_contract_review(row: sqlite3.Row) -> dict:
+    item = dict(row)
+    meta_json = item.pop("meta_json", None)
+    try:
+        item["meta"] = json.loads(meta_json) if meta_json else {}
+    except ValueError:
+        item["meta"] = {}
+    return item
+
+
+def get_latest_contract_review(db_path: Path, contract_id: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM contract_reviews WHERE contract_id = ? "
+            "ORDER BY created_at DESC, id DESC LIMIT 1",
+            (contract_id,),
+        ).fetchone()
+    return _decode_contract_review(row) if row else None
+
+
+def list_contract_reviews(db_path: Path, contract_id: str, limit: int = 20) -> list[dict]:
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT * FROM contract_reviews WHERE contract_id = ? "
+            "ORDER BY created_at DESC, id DESC LIMIT ?",
+            (contract_id, max(1, int(limit))),
+        ).fetchall()
+    return [_decode_contract_review(row) for row in rows]
+
+
+def insert_contract_findings(db_path: Path, findings: list[dict]) -> None:
+    if not findings:
+        return
+    with connect(db_path) as connection:
+        connection.executemany(
+            "INSERT INTO contract_findings (review_id, contract_id, rule_id, rule_title, severity, "
+            "category, clause_id, heading, quote, issue, suggestion, confidence, source, decision, meta_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                (
+                    item["review_id"],
+                    item["contract_id"],
+                    item["rule_id"],
+                    item.get("rule_title") or "",
+                    item.get("severity") or "medium",
+                    item.get("category") or "semantic",
+                    item.get("clause_id"),
+                    item.get("heading"),
+                    item.get("quote") or "",
+                    item.get("issue") or "",
+                    item.get("suggestion") or "",
+                    float(item.get("confidence") or 0.5),
+                    item.get("source") or "llm",
+                    item.get("decision") or "pending",
+                    json.dumps(item.get("meta") or {}, ensure_ascii=False),
+                )
+                for item in findings
+            ],
+        )
+
+
+def _decode_contract_finding(row: sqlite3.Row) -> dict:
+    item = dict(row)
+    meta_json = item.pop("meta_json", None)
+    try:
+        item["meta"] = json.loads(meta_json) if meta_json else {}
+    except ValueError:
+        item["meta"] = {}
+    item["id"] = int(item["id"])
+    item["confidence"] = float(item.get("confidence") or 0.0)
+    return item
+
+
+def list_contract_findings(db_path: Path, review_id: str) -> list[dict]:
+    severity_order = {"high": 0, "medium": 1, "low": 2}
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT * FROM contract_findings WHERE review_id = ? ORDER BY id", (review_id,)
+        ).fetchall()
+    items = [_decode_contract_finding(row) for row in rows]
+    items.sort(key=lambda item: (severity_order.get(item.get("severity"), 9), item["id"]))
+    return items
+
+
+def get_contract_finding(db_path: Path, contract_id: str, finding_id: int) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM contract_findings WHERE contract_id = ? AND id = ?",
+            (contract_id, int(finding_id)),
+        ).fetchone()
+    return _decode_contract_finding(row) if row else None
+
+
+def set_finding_decision(
+    db_path: Path,
+    contract_id: str,
+    finding_id: int,
+    *,
+    decision: str,
+    note: str | None,
+    actor: str,
+) -> bool:
+    if decision not in {"pending", "accepted", "rejected"}:
+        raise ValueError("decision 只能是 pending / accepted / rejected")
+    with connect(db_path) as connection:
+        cursor = connection.execute(
+            "UPDATE contract_findings SET decision = ?, decision_note = ?, decided_by = ?, decided_at = ? "
+            "WHERE contract_id = ? AND id = ?",
+            (
+                decision,
+                (note or "").strip()[:500] or None,
+                (actor or "system")[:60],
+                _iso(_now()) if decision != "pending" else None,
+                contract_id,
+                int(finding_id),
+            ),
+        )
+        return cursor.rowcount > 0
