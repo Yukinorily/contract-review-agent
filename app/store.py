@@ -134,6 +134,8 @@ CREATE TABLE IF NOT EXISTS contracts (
     clause_count INTEGER NOT NULL DEFAULT 0,
     parse_mode TEXT NOT NULL DEFAULT 'clause',
     full_text TEXT NOT NULL,
+    previous_contract_id TEXT,
+    tracked_changes INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_contracts_created ON contracts(created_at);
@@ -165,6 +167,11 @@ CREATE TABLE IF NOT EXISTS contract_reviews (
     currency TEXT NOT NULL DEFAULT 'CNY',
     warning TEXT,
     dropped_unverified INTEGER NOT NULL DEFAULT 0,
+    dropped_invalid INTEGER NOT NULL DEFAULT 0,
+    dropped_validator INTEGER NOT NULL DEFAULT 0,
+    pii_redacted INTEGER NOT NULL DEFAULT 0,
+    validator_applied INTEGER NOT NULL DEFAULT 0,
+    cache_key TEXT,
     log_id TEXT,
     created_by TEXT NOT NULL DEFAULT 'system',
     created_at TEXT NOT NULL,
@@ -184,6 +191,9 @@ CREATE TABLE IF NOT EXISTS contract_findings (
     quote TEXT NOT NULL DEFAULT '',
     issue TEXT NOT NULL DEFAULT '',
     suggestion TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL DEFAULT 'comment',
+    replacement_text TEXT NOT NULL DEFAULT '',
+    negotiation_tier TEXT NOT NULL DEFAULT 'tradeable',
     confidence REAL NOT NULL DEFAULT 0.5,
     source TEXT NOT NULL DEFAULT 'llm',
     decision TEXT NOT NULL DEFAULT 'pending',
@@ -194,6 +204,21 @@ CREATE TABLE IF NOT EXISTS contract_findings (
 );
 CREATE INDEX IF NOT EXISTS idx_contract_findings_review ON contract_findings(review_id);
 CREATE INDEX IF NOT EXISTS idx_contract_findings_contract ON contract_findings(contract_id);
+CREATE TABLE IF NOT EXISTS contract_review_jobs (
+    id TEXT PRIMARY KEY,
+    contract_id TEXT NOT NULL,
+    actor TEXT NOT NULL DEFAULT 'system',
+    status TEXT NOT NULL DEFAULT 'queued',
+    stage TEXT NOT NULL DEFAULT 'queued',
+    progress INTEGER NOT NULL DEFAULT 0,
+    message TEXT NOT NULL DEFAULT '',
+    force INTEGER NOT NULL DEFAULT 0,
+    review_id TEXT,
+    error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_contract_review_jobs_contract ON contract_review_jobs(contract_id);
 """
 
 
@@ -222,6 +247,18 @@ def init_db(db_path: Path) -> None:
         _ensure_column(connection, "tickets", "department", "TEXT NOT NULL DEFAULT 'engineering'")
         _ensure_column(connection, "pending_actions", "thread_id", "TEXT")
         _ensure_column(connection, "pending_actions", "tool_call_id", "TEXT")
+        # v0.7 contract review migrations
+        _ensure_column(connection, "contracts", "previous_contract_id", "TEXT")
+        _ensure_column(connection, "contracts", "tracked_changes", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(connection, "contract_reviews", "dropped_invalid", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(connection, "contract_reviews", "dropped_validator", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(connection, "contract_reviews", "pii_redacted", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(connection, "contract_reviews", "validator_applied", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(connection, "contract_reviews", "cache_key", "TEXT")
+        _ensure_column(connection, "contract_findings", "action", "TEXT NOT NULL DEFAULT 'comment'")
+        _ensure_column(connection, "contract_findings", "replacement_text", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(connection, "contract_findings", "negotiation_tier", "TEXT NOT NULL DEFAULT 'tradeable'")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_contract_reviews_cache ON contract_reviews(cache_key)")
 
 
 def get_meta(db_path: Path, key: str) -> str | None:
@@ -1081,8 +1118,9 @@ def insert_contract(db_path: Path, contract: dict, clauses: list[dict]) -> None:
     with connect(db_path) as connection:
         connection.execute(
             "INSERT INTO contracts (id, filename, contract_type, stance, department, classification, "
-            "uploaded_by, sha256, size_bytes, page_count, clause_count, parse_mode, full_text, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "uploaded_by, sha256, size_bytes, page_count, clause_count, parse_mode, full_text, "
+            "previous_contract_id, tracked_changes, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 contract["id"],
                 contract["filename"],
@@ -1097,6 +1135,8 @@ def insert_contract(db_path: Path, contract: dict, clauses: list[dict]) -> None:
                 int(contract.get("clause_count") or len(clauses)),
                 contract.get("parse_mode") or "clause",
                 contract["full_text"],
+                contract.get("previous_contract_id"),
+                int(contract.get("tracked_changes") or 0),
                 contract["created_at"],
             ),
         )
@@ -1150,7 +1190,8 @@ def list_contracts(
     with connect(db_path) as connection:
         rows = connection.execute(
             "SELECT id, filename, contract_type, stance, department, classification, uploaded_by, "
-            "sha256, size_bytes, page_count, clause_count, parse_mode, created_at "
+            "sha256, size_bytes, page_count, clause_count, parse_mode, previous_contract_id, "
+            "tracked_changes, created_at "
             f"FROM contracts {where}ORDER BY created_at DESC, id DESC",
             params,
         ).fetchall()
@@ -1162,6 +1203,7 @@ def delete_contract(db_path: Path, contract_id: str) -> bool:
         connection.execute("DELETE FROM contract_findings WHERE contract_id = ?", (contract_id,))
         connection.execute("DELETE FROM contract_reviews WHERE contract_id = ?", (contract_id,))
         connection.execute("DELETE FROM contract_clauses WHERE contract_id = ?", (contract_id,))
+        connection.execute("DELETE FROM contract_review_jobs WHERE contract_id = ?", (contract_id,))
         cursor = connection.execute("DELETE FROM contracts WHERE id = ?", (contract_id,))
         return cursor.rowcount > 0
 
@@ -1185,8 +1227,9 @@ def insert_contract_review(db_path: Path, review: dict) -> None:
         connection.execute(
             "INSERT INTO contract_reviews (id, contract_id, playbook_version, prompt_version, mode, status, "
             "summary, model, latency_ms, input_tokens, output_tokens, cost, currency, warning, "
-            "dropped_unverified, log_id, created_by, created_at, meta_json) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "dropped_unverified, dropped_invalid, dropped_validator, pii_redacted, validator_applied, "
+            "cache_key, log_id, created_by, created_at, meta_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 review["id"],
                 review["contract_id"],
@@ -1203,6 +1246,11 @@ def insert_contract_review(db_path: Path, review: dict) -> None:
                 review.get("currency") or "CNY",
                 review.get("warning"),
                 int(review.get("dropped_unverified") or 0),
+                int(review.get("dropped_invalid") or 0),
+                int(review.get("dropped_validator") or 0),
+                int(review.get("pii_redacted") or 0),
+                int(review.get("validator_applied") or 0),
+                review.get("cache_key"),
                 review.get("log_id"),
                 review.get("created_by") or "system",
                 review["created_at"],
@@ -1225,7 +1273,7 @@ def get_latest_contract_review(db_path: Path, contract_id: str) -> dict | None:
     with connect(db_path) as connection:
         row = connection.execute(
             "SELECT * FROM contract_reviews WHERE contract_id = ? "
-            "ORDER BY created_at DESC, id DESC LIMIT 1",
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1",
             (contract_id,),
         ).fetchone()
     return _decode_contract_review(row) if row else None
@@ -1235,7 +1283,7 @@ def list_contract_reviews(db_path: Path, contract_id: str, limit: int = 20) -> l
     with connect(db_path) as connection:
         rows = connection.execute(
             "SELECT * FROM contract_reviews WHERE contract_id = ? "
-            "ORDER BY created_at DESC, id DESC LIMIT ?",
+            "ORDER BY created_at DESC, rowid DESC LIMIT ?",
             (contract_id, max(1, int(limit))),
         ).fetchall()
     return [_decode_contract_review(row) for row in rows]
@@ -1247,8 +1295,9 @@ def insert_contract_findings(db_path: Path, findings: list[dict]) -> None:
     with connect(db_path) as connection:
         connection.executemany(
             "INSERT INTO contract_findings (review_id, contract_id, rule_id, rule_title, severity, "
-            "category, clause_id, heading, quote, issue, suggestion, confidence, source, decision, meta_json) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "category, clause_id, heading, quote, issue, suggestion, action, replacement_text, "
+            "negotiation_tier, confidence, source, decision, meta_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (
                     item["review_id"],
@@ -1262,6 +1311,9 @@ def insert_contract_findings(db_path: Path, findings: list[dict]) -> None:
                     item.get("quote") or "",
                     item.get("issue") or "",
                     item.get("suggestion") or "",
+                    item.get("action") or "comment",
+                    item.get("replacement_text") or "",
+                    item.get("negotiation_tier") or "tradeable",
                     float(item.get("confidence") or 0.5),
                     item.get("source") or "llm",
                     item.get("decision") or "pending",
@@ -1329,3 +1381,141 @@ def set_finding_decision(
             ),
         )
         return cursor.rowcount > 0
+
+
+# --------------------------------------------------------------------------
+# v0.7 contract review helpers: cache, async jobs, analytics
+# --------------------------------------------------------------------------
+
+def find_contract_review_by_cache_key(db_path: Path, cache_key: str) -> dict | None:
+    if not cache_key:
+        return None
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM contract_reviews WHERE cache_key = ? AND status IN ('completed', 'partial') "
+            "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+            (cache_key,),
+        ).fetchone()
+    return _decode_contract_review(row) if row else None
+
+
+def create_contract_job(
+    db_path: Path, job_id: str, contract_id: str, *, actor: str, force: bool
+) -> dict:
+    now = _iso(_now())
+    with connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO contract_review_jobs (id, contract_id, actor, status, stage, progress, message, force, created_at, updated_at) "
+            "VALUES (?, ?, ?, 'queued', 'queued', 0, '排队中', ?, ?, ?)",
+            (job_id, contract_id, (actor or "system")[:60], 1 if force else 0, now, now),
+        )
+    return get_contract_job(db_path, job_id) or {}
+
+
+def update_contract_job(
+    db_path: Path,
+    job_id: str,
+    *,
+    status: str | None = None,
+    stage: str | None = None,
+    progress: int | None = None,
+    message: str | None = None,
+    review_id: str | None = None,
+    error: str | None = None,
+) -> None:
+    assignments: list[str] = ["updated_at = ?"]
+    params: list = [_iso(_now())]
+    for column, value in (
+        ("status", status),
+        ("stage", stage),
+        ("progress", None if progress is None else max(0, min(100, int(progress)))),
+        ("message", message if message is None else str(message)[:300]),
+        ("review_id", review_id),
+        ("error", error if error is None else str(error)[:500]),
+    ):
+        if value is not None:
+            assignments.append(f"{column} = ?")
+            params.append(value)
+    params.append(job_id)
+    with connect(db_path) as connection:
+        connection.execute(
+            f"UPDATE contract_review_jobs SET {', '.join(assignments)} WHERE id = ?", params
+        )
+
+
+def get_contract_job(db_path: Path, job_id: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM contract_review_jobs WHERE id = ?", (str(job_id or ""),)
+        ).fetchone()
+    if not row:
+        return None
+    item = dict(row)
+    item["force"] = bool(item.get("force"))
+    return item
+
+
+def contract_review_analytics(db_path: Path) -> dict:
+    """Aggregate human decisions per rule / source and review run stats."""
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT rule_id, rule_title, source, severity, decision, COUNT(*) AS n "
+            "FROM contract_findings GROUP BY rule_id, rule_title, source, severity, decision"
+        ).fetchall()
+        review_row = connection.execute(
+            "SELECT COUNT(*) AS reviews, COALESCE(SUM(input_tokens), 0) AS input_tokens, "
+            "COALESCE(SUM(output_tokens), 0) AS output_tokens, "
+            "COALESCE(AVG(latency_ms), 0) AS avg_latency_ms, COALESCE(SUM(cost), 0) AS cost, "
+            "COALESCE(SUM(dropped_unverified), 0) AS dropped_unverified, "
+            "COALESCE(SUM(dropped_validator), 0) AS dropped_validator, "
+            "COALESCE(SUM(pii_redacted), 0) AS pii_redacted "
+            "FROM contract_reviews"
+        ).fetchone()
+        contracts_row = connection.execute("SELECT COUNT(*) AS contracts FROM contracts").fetchone()
+
+    by_rule: dict[str, dict] = {}
+    by_source: dict[str, dict] = {}
+    totals = {"total": 0, "pending": 0, "accepted": 0, "rejected": 0}
+
+    def bucket(container: dict, key: str, label: str | None = None) -> dict:
+        if key not in container:
+            container[key] = {
+                "key": key,
+                "title": label or key,
+                "total": 0,
+                "pending": 0,
+                "accepted": 0,
+                "rejected": 0,
+            }
+        return container[key]
+
+    for row in rows:
+        n = int(row["n"])
+        decision = row["decision"] if row["decision"] in {"pending", "accepted", "rejected"} else "pending"
+        totals["total"] += n
+        totals[decision] += n
+        for container, key, label in (
+            (by_rule, row["rule_id"], row["rule_title"]),
+            (by_source, row["source"], row["source"]),
+        ):
+            item = bucket(container, key, label)
+            item["total"] += n
+            item[decision] += n
+    for container in (by_rule, by_source):
+        for item in container.values():
+            decided = item["accepted"] + item["rejected"]
+            item["decided"] = decided
+            item["acceptance_rate"] = round(item["accepted"] / decided, 3) if decided else None
+            item["reject_rate"] = round(item["rejected"] / decided, 3) if decided else None
+
+    decided_total = totals["accepted"] + totals["rejected"]
+    totals["decided"] = decided_total
+    totals["acceptance_rate"] = round(totals["accepted"] / decided_total, 3) if decided_total else None
+    totals["reject_rate"] = round(totals["rejected"] / decided_total, 3) if decided_total else None
+    return {
+        "totals": totals,
+        "by_rule": sorted(by_rule.values(), key=lambda x: (-x["total"], x["key"])),
+        "by_source": sorted(by_source.values(), key=lambda x: (-x["total"], x["key"])),
+        "reviews": dict(review_row) if review_row else {},
+        "contracts_count": int(contracts_row["contracts"]) if contracts_row else 0,
+    }

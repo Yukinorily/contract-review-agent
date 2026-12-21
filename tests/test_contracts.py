@@ -31,6 +31,7 @@ def make_settings(tmp_path, **overrides):
         "auth_required": False,
         "seed_demo_users": False,
         "rate_limit_per_minute": 0,
+        "contract_verify_llm": False,
     }
     values.update(overrides)
     return Settings(**values)

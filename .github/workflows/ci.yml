@@ -41,6 +41,9 @@ jobs:
           git checkout --detach FETCH_HEAD
           echo "checked out $(git rev-parse --short HEAD) object-format=$(git rev-parse --show-object-format)"
 
+      - name: Secret scan (tracked files)
+        run: python3 scripts/scan_secrets.py
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -136,8 +139,9 @@ jobs:
           with open("/tmp/health.json", encoding="utf-8") as handle:
               health = json.load(handle)
           assert health["status"] == "ok", health
-          assert health["version"] == "0.6.0", health["version"]
+          assert health["version"] == "0.7.0", health["version"]
           assert health["contract_review"]["enabled"] is True
+          assert health["contract_review"]["pii_redaction"] is True
           page = urllib.request.urlopen("http://127.0.0.1:8000/", timeout=5).read().decode("utf-8")
           assert "合同审核" in page, "contract UI missing from index page"
           print("container smoke OK:", health["version"], "| corpus:", health["corpus"])

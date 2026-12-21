@@ -1,4 +1,4 @@
-"""Contract review evaluation over synthetic sample contracts (v0.6).
+"""Contract review evaluation over synthetic sample contracts (v0.6 → v0.7).
 
 Metrics (rule-level, coarse):
 - issue recall: fraction of expected risk rules that produced at least one finding;
@@ -64,6 +64,11 @@ def run_case(settings: Settings, case: dict) -> dict:
         matched_missing = sorted(set(found_missing) & set(expected_missing))
         quotes = [item for item in findings if item.get("quote")]
         valid_quotes = [item for item in quotes if item["quote"] in full_text]
+        actionable = [
+            item for item in findings
+            if item.get("action") in {"replace", "insert", "delete"}
+            and (item.get("action") == "delete" or item.get("replacement_text"))
+        ]
         return {
             "file": case["file"],
             "description": case.get("description") or "",
@@ -83,7 +88,11 @@ def run_case(settings: Settings, case: dict) -> dict:
             "low": sum(1 for item in findings if item["severity"] == "low"),
             "quotes_total": len(quotes),
             "quotes_valid": len(valid_quotes),
+            "actionable_total": len(actionable),
+            "pii_redacted": review.get("pii_redacted", 0),
+            "validator_applied": bool(review.get("validator_applied")),
             "dropped_unverified": review.get("dropped_unverified", 0),
+            "dropped_validator": review.get("dropped_validator", 0),
             "latency_ms": review.get("latency_ms"),
             "input_tokens": review.get("input_tokens"),
             "output_tokens": review.get("output_tokens"),
@@ -97,6 +106,9 @@ def run_case(settings: Settings, case: dict) -> dict:
                     "clause_id": item.get("clause_id"),
                     "source": item.get("source"),
                     "category": item.get("category"),
+                    "action": item.get("action"),
+                    "negotiation_tier": item.get("negotiation_tier"),
+                    "has_replacement": bool(item.get("replacement_text")),
                     "quote": item.get("quote"),
                     "issue": item.get("issue"),
                 }
@@ -140,7 +152,8 @@ def main() -> None:
         print(f"  found rules    = {result['found_rules']}  (matched={recall}, extra={result['extra_rules']})")
         if result["expected_missing"]:
             print(f"  missing expected={result['expected_missing']} detected={result['found_missing']}")
-        print(f"  quotes valid = {result['quotes_valid']}/{result['quotes_total']} | dropped_unverified={result['dropped_unverified']}")
+        print(f"  quotes valid = {result['quotes_valid']}/{result['quotes_total']} | actionable = {result['actionable_total']} | "
+              f"dropped_unverified={result['dropped_unverified']} dropped_validator={result['dropped_validator']}")
         if result.get("warning"):
             print(f"  warning: {result['warning']}")
         for item in result["findings"]:
@@ -165,7 +178,12 @@ def main() -> None:
         print(f"  缺失条款召回率 = {missing_matched_total}/{missing_expected_total} ({missing_recall:.1%})")
     print(f"  规则级误报（未在预期集合中的规则数）= {extra_total}")
     print(f"  引用逐字校验通过 = {quotes_valid}/{quotes_total} ({quote_validity:.1%})")
-    print("  说明：样本为 3 份合成合同，指标仅作冒烟与方向参考，不代表真实合同审查质量。")
+    actionable_total = sum(r["actionable_total"] for r in results)
+    findings_total = sum(r["findings_count"] for r in results)
+    print(f"  可执行修订（含改写/新增/删除文本）占发现总数 = {actionable_total}/{findings_total}")
+    dropped_validator_total = sum(r["dropped_validator"] for r in results)
+    print(f"  独立校验丢弃的发现合计 = {dropped_validator_total}")
+    print("  说明：样本为 4 份合成合同（含 1 份高风险、1 份缺条款、1 份对照、1 份交叉一致性冲突），指标仅作冒烟与方向参考，不代表真实合同审查质量。")
 
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")

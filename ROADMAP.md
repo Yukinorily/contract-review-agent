@@ -98,12 +98,28 @@
 - [x] 3 份合成合同 + `eval/contract_cases.json` + `scripts/run_contract_eval.py`（规则离线/真实 LLM 两种模式、--gate）
 - [x] 界面「合同审核」模式：上传/选择类型立场/审查、风险清单、定位原文条款、人工复核、导出报告
 
+## v0.7 合同审核深化（2026-12-21 已完成，可离线实现部分）
+
+已完成（真实 `qwen-plus` 实测 + 63 个 pytest，4 份合成合同评测）：
+- [x] **可执行修订**：每条发现带 `action`（replace/insert/delete/comment）、`replacement_text`、`negotiation_tier`（must/tradeable/optional）；规则库提供 `model_clause`，启发式提供改写文本
+- [x] **Word 原生修订稿**：`GET /api/contracts/{id}/redline.docx` 生成 `w:ins/w:del`（Word 中可接受/拒绝）；`only_accepted` 过滤；批注类/重叠建议列附录
+- [x] **规则库深化**：`purchase_service` r2（triggers 预筛、model_clause）新增 4 项一致性检查：金额大小写（中文大写解析）、仲裁/诉讼冲突、附件引用缺失、空白字段；新增 `playbooks/nda.json`（保密协议 8 规则）
+- [x] **实体抽取**：当事人/金额/比例/日期/期限/适用法律/争议机构（确定性，存审查 meta 并展示/写报告）
+- [x] **降低过度报告**：规则 `triggers` 预筛（`rules_considered/rules_total`）+ 独立校验员第二次 LLM 调用（valid/invalid/uncertain，invalid 丢弃、uncertain 降置信度）；JSON 修复与重试
+- [x] **可逆 PII 脱敏**：身份证/银行卡/手机号/邮箱 → `[PII_n]`，返回后还原摘要/引用/改写再校验
+- [x] **异步审查任务**：`POST /review/async` + 任务表 + 轮询 + SSE 进度；缓存 `cache_key`（合同哈希/规则库/Prompt/模型/开关）与 `force=true`
+- [x] **版本对比与隐藏修订检测**：`previous_contract_id` + `GET /diff` 条款级新增/删除/修改；DOCX 自动检测 `w:ins/w:del/批注` 计数并提示
+- [x] **法务复核角色**：新增 `legal_reviewer`（`legal/legal123`）：看全部部门/密级、复核合同；复核仅 legal_reviewer/approver/admin；成员 403 并审计；`/api/contracts/analytics` 规则/来源级统计
+- [x] **评测扩展**：4 份合成合同（新增交叉一致性冲突样例）；规则离线 8/11、额外 0、引用 10/10；真实 LLM 11/11、引用 23/23、校验丢弃 3，但仍有 4 个规则级额外发现（如实记录）
+- [x] **工程化**：CI 增加 `scripts/scan_secrets.py` 防密钥扫描；新版界面（法务账号/实体抽取/改写文本/动作与谈判优先级/异步进度/对比/修订稿下载）；README v0.7 + 6 张新截图
+
 仍待（从 PoC 走向实际使用）：
-- [ ] 接入真实脱敏合同与法务共建规则库（多合同类型、乙方视角、规则版本审签）
+- [ ] 接入真实脱敏合同与法务共建规则库（更多合同类型：劳动/租赁/SaaS/股权/建设工程；规则版本审签与回滚）
 - [ ] 3–5 位真实法务/采购/业务用户试用，记录 bad case、误报/漏报、采纳率与采用指标（**没有真实数据不要编**）
-- [ ] 导出带批注的 DOCX/修订稿、版本对比、条款高亮定位（偏移→前端渲染）、复核权限收紧为法务/审批人
-- [ ] 合同评测扩到 20–30 份并人工标注 Precision/Recall；调查并降低 LLM 过度报告（当前对照合同仍报 3 条）
-- [ ] 扫描件/复杂表格解析（Docling/MinerU）、合同 PII 脱敏、私有化模型/数据合规方案
+- [ ] 合同评测扩到 20–30 份并人工标注 Precision/Recall；引入 CUAD/LegalBench（核对许可）与固定回归语料
+- [ ] 界面版本对比按钮仅支持单次对比，无版本历史列表；DOCX 修订稿保留原始样式/页眉页脚、原生批注、条款高亮
+- [ ] 扫描件/复杂表格解析（Docling/MinerU）、法规/标准条款库与时效校验、私有化模型/数据合规方案
+- [ ] 双人复核/审批链与版本锁定；真实法务工单/归档系统集成
 
 其它可选场景（尚未做）：
 

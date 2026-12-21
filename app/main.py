@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import uuid
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -106,10 +107,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="企业知识库与合同审核助手 MVP",
         description=(
-            "RAG + LangGraph Agent + 合同审核 MVP v0.6：本地登录/RBAC、文档与合同部门/密级过滤、"
-            "工具授权与人工确认、多轮会话、SSE 流式回答、合同条款解析与规则审查、人工复核、报告导出。"
+            "RAG + LangGraph Agent + 合同审核 MVP v0.7：本地登录/RBAC（含法务复核角色）、文档与合同部门/密级过滤、"
+            "工具授权与人工确认、多轮会话、SSE 流式回答、合同条款解析与规则审查、可执行修订与 Word 修订稿导出、"
+            "独立校验、PII 脱敏、异步审查任务、版本对比与规则统计。"
         ),
-        version="0.6.0",
+        version="0.7.0",
     )
     app.state.settings = settings
     app.state.provider = provider
@@ -149,6 +151,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def approver_user(user: dict = Depends(current_user)) -> dict:
         if not security.can_confirm(user):
             raise HTTPException(status_code=403, detail="只有审批人或管理员可以确认写操作")
+        return user
+
+    def contract_ops_user(user: dict = Depends(current_user)) -> dict:
+        if not security.can_view_contract_analytics(user):
+            raise HTTPException(status_code=403, detail="只有法务复核人、审批人或管理员可以查看审查统计")
         return user
 
     def enforce_rate(request: Request, user: dict) -> None:
@@ -245,7 +252,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         status = index_status(settings, provider, vector_store)
         return {
             "status": "ok",
-            "version": "0.6.0",
+            "version": "0.7.0",
             "llm_configured": settings.llm_enabled,
             "llm_model": settings.llm_model if settings.llm_enabled else None,
             "prompt_version": observability.active_prompt_version(settings),
@@ -308,13 +315,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "default_contract_type": contract_service.DEFAULT_CONTRACT_TYPE,
                 "max_chars_per_review": settings.contract_max_chars,
                 "disclaimer": contract_service.DISCLAIMER,
+                "pii_redaction": settings.contract_pii_redaction,
+                "llm_verifier": settings.contract_verify_llm,
+                "json_retries": settings.contract_json_retries,
+                "actions": list(contract_service.ACTIONS),
+                "negotiation_tiers": contract_service.TIER_LABELS,
+                "review_roles": ["legal_reviewer", "approver", "admin"],
                 "endpoints": {
                     "upload": "POST /api/contracts",
                     "list": "GET /api/contracts",
                     "detail": "GET /api/contracts/{id}",
-                    "review": "POST /api/contracts/{id}/review",
+                    "review": "POST /api/contracts/{id}/review?force=true",
+                    "review_async": "POST /api/contracts/{id}/review/async?force=true",
+                    "review_job": "GET /api/contracts/review-jobs/{job_id}",
+                    "review_job_events": "GET /api/contracts/review-jobs/{job_id}/events",
                     "decision": "POST /api/contracts/{id}/findings/{finding_id}/decision",
                     "report": "GET /api/contracts/{id}/report",
+                    "redline_docx": "GET /api/contracts/{id}/redline.docx",
+                    "diff": "GET /api/contracts/{id}/diff?against={other_id}",
+                    "analytics": "GET /api/contracts/analytics",
                 },
             },
             "corpus": store.corpus_stats(settings.db_path),
@@ -626,6 +645,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "disclaimer": contract_service.DISCLAIMER,
         }
 
+    @app.get("/api/contracts/analytics")
+    def contract_analytics(user: dict = Depends(contract_ops_user)) -> dict:
+        return store.contract_review_analytics(settings.db_path)
+
     @app.post("/api/contracts")
     def upload_contract(
         request: Request,
@@ -634,6 +657,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         stance: str = Form(default="party_a"),
         department: str | None = Form(default=None),
         classification: str = Form(default="internal"),
+        previous_contract_id: str | None = Form(default=None),
         user: dict = Depends(current_user),
     ) -> dict:
         enforce_rate(request, user)
@@ -661,6 +685,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 f"denied:{reason}",
             )
             raise HTTPException(status_code=403, detail=reason)
+        previous_id = (previous_contract_id or "").strip() or None
+        if previous_id:
+            _visible_contract_or_404(previous_id, user)
         try:
             data = file.file.read()
             outcome = contract_service.ingest_contract(
@@ -672,6 +699,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 department=requested_department,
                 classification=classification,
                 uploaded_by=actor,
+                previous_contract_id=previous_id,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -688,11 +716,86 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def review_contract(
         contract_id: str,
         request: Request,
+        force: bool = Query(default=False),
         user: dict = Depends(current_user),
     ) -> dict:
         enforce_rate(request, user)
         contract = _visible_contract_or_404(contract_id, user)
-        return contract_service.run_contract_review(settings, contract, actor=actor_for(user))
+        return contract_service.run_contract_review(
+            settings, contract, actor=actor_for(user), force=force
+        )
+
+    @app.post("/api/contracts/{contract_id}/review/async")
+    def review_contract_async(
+        contract_id: str,
+        request: Request,
+        force: bool = Query(default=False),
+        user: dict = Depends(current_user),
+    ) -> dict:
+        enforce_rate(request, user)
+        contract = _visible_contract_or_404(contract_id, user)
+        job = contract_service.start_contract_review_job(
+            settings, contract, actor=actor_for(user), force=force
+        )
+        store.audit(
+            settings.db_path,
+            actor_for(user),
+            "contract_review_job",
+            {"contract_id": contract_id, "job_id": job.get("id"), "force": force},
+            "queued",
+        )
+        return {"job": job}
+
+    def _visible_job_or_404(job_id: str, user: dict) -> dict:
+        job = store.get_contract_job(settings.db_path, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="审查任务不存在")
+        _visible_contract_or_404(job["contract_id"], user)
+        return job
+
+    @app.get("/api/contracts/review-jobs/{job_id}")
+    def get_review_job(job_id: str, user: dict = Depends(current_user)) -> dict:
+        job = _visible_job_or_404(job_id, user)
+        return {"job": job}
+
+    @app.get("/api/contracts/review-jobs/{job_id}/events")
+    def review_job_events(job_id: str, user: dict = Depends(current_user)) -> StreamingResponse:
+        _visible_job_or_404(job_id, user)
+
+        def event_stream():
+            last_snapshot = None
+            deadline = time.time() + 600
+            while True:
+                job = store.get_contract_job(settings.db_path, job_id)
+                if job is None:
+                    yield "event: error\ndata: {\"detail\":\"任务不存在\"}\n\n"
+                    return
+                snapshot = (job["status"], job["stage"], job["progress"], job["message"], job.get("review_id"))
+                if snapshot != last_snapshot:
+                    last_snapshot = snapshot
+                    payload = {
+                        "id": job["id"],
+                        "status": job["status"],
+                        "stage": job["stage"],
+                        "progress": job["progress"],
+                        "message": job["message"],
+                        "review_id": job.get("review_id"),
+                        "error": job.get("error"),
+                    }
+                    event = "done" if job["status"] == "completed" else ("error" if job["status"] == "failed" else "progress")
+                    yield f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+                    if job["status"] in {"completed", "failed"}:
+                        return
+                if time.time() > deadline:
+                    yield "event: error\ndata: {\"detail\":\"等待超时\"}\n\n"
+                    return
+                time.sleep(0.4)
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.post("/api/contracts/{contract_id}/findings/{finding_id}/decision")
     def decide_contract_finding(
@@ -703,6 +806,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict:
         contract = _visible_contract_or_404(contract_id, user)
         actor = actor_for(user)
+        if not security.can_review_contract(user):
+            store.audit(
+                settings.db_path,
+                actor,
+                "contract_finding_decision",
+                {"contract_id": contract_id, "finding_id": int(finding_id), "decision": payload.decision},
+                "forbidden",
+            )
+            raise HTTPException(status_code=403, detail="只有法务复核人、审批人或管理员可以复核合同发现")
         updated = contract_service.decide_finding(
             settings,
             contract,
@@ -714,6 +826,60 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if updated is None:
             raise HTTPException(status_code=404, detail="审查发现不存在")
         return {"ok": True, "finding": updated}
+
+    @app.get("/api/contracts/{contract_id}/redline.docx")
+    def contract_redline_docx(
+        contract_id: str,
+        include_pending: bool = Query(default=True),
+        only_accepted: bool = Query(default=False),
+        user: dict = Depends(current_user),
+    ) -> Response:
+        contract = _visible_contract_or_404(contract_id, user)
+        actor = actor_for(user)
+        try:
+            content = contract_service.build_redline(
+                settings, contract, include_pending=include_pending, only_accepted=only_accepted
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        store.audit(
+            settings.db_path,
+            actor,
+            "contract_redline_export",
+            {"contract_id": contract_id, "include_pending": include_pending, "only_accepted": only_accepted,
+             "bytes": len(content)},
+            "ok",
+        )
+        stem = Path(contract["filename"]).stem[:60] or "contract"
+        disposition = f"attachment; filename*=UTF-8''{quote(stem + '-redlined.docx')}"
+        return Response(
+            content=content,
+            media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            headers={"Content-Disposition": disposition},
+        )
+
+    @app.get("/api/contracts/{contract_id}/diff")
+    def contract_diff(
+        contract_id: str,
+        against: str | None = Query(default=None),
+        user: dict = Depends(current_user),
+    ) -> dict:
+        contract = _visible_contract_or_404(contract_id, user)
+        other_id = (against or contract.get("previous_contract_id") or "").strip()
+        if not other_id:
+            raise HTTPException(status_code=422, detail="未指定对比版本：请传入 against 或先为合同设置上一版本")
+        if other_id == contract_id:
+            raise HTTPException(status_code=422, detail="不能与自身对比")
+        other = _visible_contract_or_404(other_id, user)
+        result = contract_service.diff_contracts(settings, other, contract)
+        store.audit(
+            settings.db_path,
+            actor_for(user),
+            "contract_diff",
+            {"contract_id": contract_id, "against": other_id, "counts": result["counts"]},
+            "ok",
+        )
+        return result
 
     @app.get("/api/contracts/{contract_id}/report")
     def contract_report(contract_id: str, user: dict = Depends(current_user)) -> Response:

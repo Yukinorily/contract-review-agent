@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import store
 
-ROLES = ("member", "approver", "admin")
+ROLES = ("member", "legal_reviewer", "approver", "admin")
 CLASSIFICATIONS = ("public", "internal", "confidential")
 CLASSIFICATION_RANK = {"public": 0, "internal": 1, "confidential": 2}
 _DEPARTMENT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -37,6 +37,14 @@ DEMO_USERS = [
         "role": "approver",
         "department": "engineering",
         "clearance": "internal",
+    },
+    {
+        "username": "legal",
+        "password": "legal123",
+        "display_name": "陈法务",
+        "role": "legal_reviewer",
+        "department": "legal",
+        "clearance": "confidential",
     },
     {
         "username": "alice",
@@ -192,7 +200,7 @@ def user_acl(user: dict | None) -> dict:
     clearance = user.get("clearance") if user.get("clearance") in CLASSIFICATION_RANK else "internal"
     max_rank = CLASSIFICATION_RANK[clearance]
     allowed_classifications = [c for c in CLASSIFICATIONS if CLASSIFICATION_RANK[c] <= max_rank]
-    if user.get("role") == "admin":
+    if user.get("role") in {"admin", "legal_reviewer"}:
         departments = None
     else:
         department = str(user.get("department") or "general")
@@ -251,3 +259,16 @@ def can_view_ops(user: dict | None) -> bool:
     if is_anonymous(user):
         return True
     return user.get("role") in {"approver", "admin"}
+
+
+def can_review_contract(user: dict | None) -> bool:
+    """Only legal reviewers, approvers and admins may decide contract findings."""
+    if is_anonymous(user):
+        return True
+    return user.get("role") in {"legal_reviewer", "approver", "admin"}
+
+
+def can_view_contract_analytics(user: dict | None) -> bool:
+    if is_anonymous(user):
+        return True
+    return user.get("role") in {"legal_reviewer", "approver", "admin"}

@@ -100,8 +100,11 @@ class Settings:
     agent_max_steps: int = 6
     agent_max_tool_calls: int = 8
     pending_ttl_seconds: int = 600
-    # contract review (v0.6)
+    # contract review (v0.6; v0.7 adds verification / PII redaction / async jobs)
     contract_max_chars: int = 24000
+    contract_verify_llm: bool = True
+    contract_pii_redaction: bool = True
+    contract_json_retries: int = 1
     # observability / cost accounting (prices are per 1M tokens; 0 = not priced)
     llm_price_input_per_1m: float = 0.0
     llm_price_output_per_1m: float = 0.0
@@ -171,6 +174,9 @@ class Settings:
             agent_max_tool_calls=max(1, min(20, _env_int("MVP_AGENT_MAX_TOOL_CALLS", 8))),
             pending_ttl_seconds=max(30, _env_int("MVP_PENDING_TTL_SECONDS", 600)),
             contract_max_chars=max(2000, _env_int("MVP_CONTRACT_MAX_CHARS", 24000)),
+            contract_verify_llm=_env_bool("MVP_CONTRACT_VERIFY_LLM", True),
+            contract_pii_redaction=_env_bool("MVP_CONTRACT_PII_REDACTION", True),
+            contract_json_retries=max(0, min(3, _env_int("MVP_CONTRACT_JSON_RETRIES", 1))),
             llm_price_input_per_1m=max(0.0, _env_float("MVP_LLM_PRICE_INPUT_PER_1M", 0.0)),
             llm_price_output_per_1m=max(0.0, _env_float("MVP_LLM_PRICE_OUTPUT_PER_1M", 0.0)),
             cost_currency=os.getenv("MVP_COST_CURRENCY", "CNY").strip() or "CNY",
