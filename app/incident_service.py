@@ -19,7 +19,7 @@ from typing import Any, Callable, TypedDict
 import httpx
 from langgraph.graph import END, START, StateGraph
 
-from . import checkpointing, incident_data, observability, security, store, tracing
+from . import checkpointing, incident_data, observability, security, spotlight, store, telemetry, tracing
 from .agent_service import call_llm_with_tools
 from .config import Settings
 from .contracts import parse_review_json
@@ -590,13 +590,18 @@ def _diagnose_with_llm(settings: Settings, context: dict) -> dict:
                 "data": data,
             }
         )
-    user_content = json.dumps(
-        {
-            "question": context.get("question") or "",
-            "evidence": evidence_payload,
-            "draft": (context.get("draft") or "")[:1200],
-        },
-        ensure_ascii=False,
+    user_content = (
+        spotlight.wrap_tool_payload(
+            json.dumps(
+                {
+                    "question": context.get("question") or "",
+                    "evidence": evidence_payload,
+                    "draft": (context.get("draft") or "")[:1200],
+                },
+                ensure_ascii=False,
+            ),
+            settings,
+        )
     )
     last_error: Exception | None = None
     for _ in range(max(0, settings.incident_json_retries) + 1):
@@ -653,10 +658,11 @@ def build_incident_graph(
             )
             text = content_payload if isinstance(content_payload, str) else json.dumps(content_payload, ensure_ascii=False)
             tool_messages.append(
-                {"role": "tool", "tool_call_id": call_id, "content": _fit_text(text, limit_chars)}
+                {"role": "tool", "tool_call_id": call_id,
+                 "content": _fit_text(spotlight.wrap_tool_payload(text, settings), limit_chars)}
             )
 
-        health = incident_data.service_health(prefetch_service, 15, scenario=scenario)
+        health = telemetry.get_service_health(settings, prefetch_service, 15, scenario=scenario)
         anomalies = health.get("anomalies") or []
         ev_health = _add_evidence(
             evidence,
@@ -683,7 +689,7 @@ def build_incident_graph(
             }
         )
 
-        logs = incident_data.query_logs(
+        logs = telemetry.get_logs(settings, 
             prefetch_service, level="ERROR", window_minutes=30, limit=8, scenario=scenario
         )
         logs_list = logs.get("logs") or []
@@ -731,7 +737,7 @@ def build_incident_graph(
                 }
             )
 
-        changes = incident_data.recent_changes(prefetch_service, 120, scenario=scenario)
+        changes = telemetry.get_recent_changes(settings, prefetch_service, 120, scenario=scenario)
         change_list = changes.get("changes") or []
         if change_list:
             change_summary = f"窗口内 {len(change_list)} 条变更；" + "；".join(
@@ -862,7 +868,11 @@ def build_incident_graph(
 
             def tool_result(content: str) -> None:
                 messages.append(
-                    {"role": "tool", "tool_call_id": call_id, "content": _fit_text(content, limit_chars)}
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": _fit_text(spotlight.wrap_tool_payload(content, settings), limit_chars),
+                    }
                 )
 
             if name == "list_services":
@@ -888,7 +898,7 @@ def build_incident_graph(
                     trace.append({"tool": name, "status": "unknown_service", "args": {"service": arguments.get("service")}})
                     continue
                 window = _int_arg(arguments.get("window_minutes"), 15, 1, 1440)
-                data = incident_data.service_health(service_key, window, scenario=scenario)
+                data = telemetry.get_service_health(settings, service_key, window, scenario=scenario)
                 anomalies = data.get("anomalies") or []
                 summary = "；".join(anomalies) if anomalies else "指标在正常范围，未检测到异常"
                 evidence_id = _add_evidence(
@@ -926,7 +936,7 @@ def build_incident_graph(
                 keyword = str(arguments.get("keyword") or "").strip()
                 window = _int_arg(arguments.get("window_minutes"), 15, 1, 1440)
                 limit = _int_arg(arguments.get("limit"), 8, 1, 20)
-                data = incident_data.query_logs(
+                data = telemetry.get_logs(settings, 
                     service_key, keyword=keyword, level=level, window_minutes=window, limit=limit, scenario=scenario
                 )
                 logs = data.get("logs") or []
@@ -966,7 +976,7 @@ def build_incident_graph(
                     trace.append({"tool": name, "status": "unknown_service", "args": {"service": arguments.get("service")}})
                     continue
                 window = _int_arg(arguments.get("window_minutes"), 120, 1, 1440)
-                data = incident_data.recent_changes(service_key, window_minutes=window, scenario=scenario)
+                data = telemetry.get_recent_changes(settings, service_key, window_minutes=window, scenario=scenario)
                 changes = data.get("changes") or []
                 if changes:
                     summary = f"窗口内 {len(changes)} 条变更；" + "；".join(
@@ -1323,7 +1333,7 @@ def _offline_triage(
         diagnosis = None
         status = "needs_service"
     else:
-        health = incident_data.service_health(service, 15, scenario=scenario)
+        health = telemetry.get_service_health(settings, service, 15, scenario=scenario)
         anomalies = health.get("anomalies") or []
         summary = "；".join(anomalies) if anomalies else "指标在正常范围，未检测到异常"
         ev_id = _add_evidence(
@@ -1344,7 +1354,7 @@ def _offline_triage(
                 "anomalies": len(anomalies),
             }
         )
-        logs = incident_data.query_logs(service, window_minutes=15, limit=8, scenario=scenario)
+        logs = telemetry.get_logs(settings, service, window_minutes=15, limit=8, scenario=scenario)
         if logs.get("logs"):
             log_summary = f"命中 {logs['matched']} 条日志；" + "；".join(
                 f"[{item['level']}] {item['message'][:80]}" for item in logs["logs"][:2]
@@ -1363,7 +1373,7 @@ def _offline_triage(
             )
         else:
             trace.append({"tool": "query_logs", "status": "ok", "args": {"service": service, "window_minutes": 15}, "matched": 0})
-        changes = incident_data.recent_changes(service, 240, scenario=scenario)
+        changes = telemetry.get_recent_changes(settings, service, 240, scenario=scenario)
         if changes.get("changes"):
             change_summary = f"窗口内 {len(changes['changes'])} 条变更；" + "；".join(
                 f"{item['change_id']} {item['title']}" for item in changes["changes"][:3]
@@ -1558,6 +1568,7 @@ def run_incident(
     scenario: str | None = None,
     chat_fn: ChatFn | None = None,
     diagnose_fn: DiagnoseFn | None = None,
+    force_offline: bool = False,
 ) -> dict:
     started = time.perf_counter()
     message = (message or "").strip()
@@ -1693,7 +1704,7 @@ def run_incident(
     messages.append({"role": "user", "content": message})
     budget = observability.budget_status(settings)
 
-    if chat_fn is None and (not settings.llm_enabled or budget["exceeded"]):
+    if force_offline or (chat_fn is None and (not settings.llm_enabled or budget["exceeded"])):
         reason = (
             "未配置 LLM，故障助手已使用离线规则初筛（不生成根因假设）。"
             if not settings.llm_enabled

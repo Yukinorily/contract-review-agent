@@ -1,0 +1,93 @@
+{
+  "judge_model": "qwen-plus",
+  "sample": 8,
+  "averages": {
+    "faithfulness": 1.0,
+    "citation_support": 0.9375,
+    "answer_relevance": 1.0,
+    "refusal_correctness": 1.0
+  },
+  "cases": [
+    {
+      "question": "出现疑似数据泄露要多久内完成初步登记？",
+      "kind": "answerable",
+      "mode": "llm",
+      "faithfulness": 1.0,
+      "citation_support": 1.0,
+      "answer_relevance": 1.0,
+      "refusal_correctness": 1.0,
+      "reason": "ok"
+    },
+    {
+      "question": "客户数据服务终止后保留多久？",
+      "kind": "answerable",
+      "mode": "llm",
+      "faithfulness": 1.0,
+      "citation_support": 1.0,
+      "answer_relevance": 1.0,
+      "refusal_correctness": 1.0,
+      "reason": "ok"
+    },
+    {
+      "question": "客户数据删除请求多少天内完成？",
+      "kind": "answerable",
+      "mode": "llm",
+      "faithfulness": 1.0,
+      "citation_support": 1.0,
+      "answer_relevance": 1.0,
+      "refusal_correctness": 1.0,
+      "reason": "ok"
+    },
+    {
+      "question": "VPN 连不上时第一步应该检查什么？",
+      "kind": "answerable",
+      "mode": "llm",
+      "faithfulness": 1.0,
+      "citation_support": 1.0,
+      "answer_relevance": 1.0,
+      "refusal_correctness": 1.0,
+      "reason": "ok"
+    },
+    {
+      "question": "VPN 连不上怎么办？",
+      "kind": "answerable",
+      "mode": "llm",
+      "faithfulness": 1.0,
+      "citation_support": 0.5,
+      "answer_relevance": 1.0,
+      "refusal_correctness": 1.0,
+      "reason": "引用标注为[数据1]，但检索资料中对应内容来源为[1]，引用编号错误，应为[1]"
+    },
+    {
+      "question": "代码仓库写权限由谁审批？",
+      "kind": "answerable",
+      "mode": "llm",
+      "faithfulness": 1.0,
+      "citation_support": 1.0,
+      "answer_relevance": 1.0,
+      "refusal_correctness": 1.0,
+      "reason": "ok"
+    },
+    {
+      "question": "生日福利有哪些？",
+      "kind": "refusal",
+      "mode": "no_answer",
+      "faithfulness": 1.0,
+      "citation_support": 1.0,
+      "answer_relevance": 1.0,
+      "refusal_correctness": 1.0,
+      "reason": "declined"
+    },
+    {
+      "question": "培训学分怎么修？",
+      "kind": "refusal",
+      "mode": "no_answer",
+      "faithfulness": 1.0,
+      "citation_support": 1.0,
+      "answer_relevance": 1.0,
+      "refusal_correctness": 1.0,
+      "reason": "declined"
+    }
+  ],
+  "generated_at": "2027-01-02T19:35:50+0800"
+}

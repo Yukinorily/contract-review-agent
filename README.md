@@ -1,7 +1,8 @@
-# 企业知识库、Agent、合同审核、故障助手与流程自动化平台（v1.4.0）
+# 企业知识库、Agent、合同审核、故障助手与流程自动化平台（v1.5.0）
 
 一个可离线运行、也能接真实模型的企业 AI 应用：
 
+- **生产化与真实接入（v1.5 新增）**：**Spotlighting 数据边界**（检索/工具返回 `<<…>>` 定界 + `<资料n>` 行级标注 + 零宽字符消毒，投毒文档只能被当作数据，附 pytest 确定性回归与真实验证脚本）；**父子块 small-to-big**（子块建索引/引用，父块送生成，参考 LangChain ParentDocumentRetriever）；**rerank 三级降级链**（DashScope → TEI 容器 → 本地 ONNX INT8 → RRF）；**LLM-as-judge 三指标**（faithfulness/citation/relevance + 拒答正确性，基线对比门禁，夜间手动）；**Prometheus/Loki 只读遥测适配器**（fixture 兼容映射，变更源诚实返回未接入）与 **Alertmanager webhook**（密钥鉴权 → 自动离线初筛落 run）；**生产 compose**（api + 独立 job worker + Qdrant server + 可选自托管 Langfuse v3 profile，OTLP 直连）
 - **检索质量与评测（v1.4 新增）**：混合召回扩量（RRF top20）→ **交叉编码重排序**（DashScope `gte-rerank-v2`，无 Key 自动回退 RRF，错误也不影响检索）→ top_k；**章节面包屑**（`section_path` 贯穿 Markdown/DOCX 解析、SQLite、Qdrant、BM25 加权与引用展示）；评测新增 **Recall@5 / nDCG@10 / p95 延迟** 与 **8 条拒答用例**（无证据问题必须检索为空）；**红队回归**（16 攻击 + 8 对照进 CI 门禁）；**Agent/故障助手轨迹不变量**（无运行时证据不得建单、未知工具必须上报、写操作必须人工确认）；**OTel GenAI 追踪**（`app.retrieval / app.rerank / gen_ai.chat / 工具 / 工作流节点` span，默认关闭，文本先脱敏）
 - **可靠性与安全基线（v1.3 新增）**：持久化 SQLite 任务队列 + 租约抢占 worker（`python -m app.jobs` 可独立部署、崩溃自动续跑）；工作流节点超时、审批门 TTL 过期、启动恢复扫描、副作用幂等登记表；LangGraph `SqliteSaver` 持久化检查点（`actor:session`、`durability=sync`、留存清理）；HttpOnly Cookie 会话 + CSRF 双提交、演示账号默认关闭、管理员引导/改密/禁用/登录失败锁定、审计与查询日志脱敏及保留期
 - **流程自动化（Workflow Automation，v1.2 新增）**：通用 YAML/JSON DAG 工作流引擎 —— 拓扑排序/环检测、条件分支与跳过传播、重试 + 确定性幂等键、**人工审批门挂起/恢复（等待落库）**、步骤输入输出快照与追加式事件日志；内置「合同审查流程」（解析 → 规则/LLM 审查 → 风险分支 → 法务审批门 → 修订稿/快速通道 → 收尾），前端提供「流程中心」运行列表、步骤时间线与审批卡片
@@ -169,28 +170,32 @@ BM25 + Qdrant 向量 RRF 融合检索，回答带 `[n]` 引用；展开可查看
 
 ### 工程化与可观测
 
-- **Git / CI/CD**：`ci.yml`（SHA-256 自建 checkout → 密钥扫描 → pytest 123 → 离线检索门禁（含拒答与 Recall@5/nDCG@10）→ **红队回归门禁** → 合同规则离线门禁 → 故障助手 fixture/场景隔离门禁 → Docker 构建 + 容器烟雾测试）、`release-image.yml`（tag/手动推 GHCR）、`live-eval.yml`（手动真实模型评测）、Dependabot
+- **Git / CI/CD**：`ci.yml`（SHA-256 自建 checkout → 密钥扫描 → pytest 148 → 离线检索门禁（含拒答与 Recall@5/nDCG@10）→ 红队回归门禁 → 合同规则离线门禁 → 故障助手 fixture/场景隔离门禁 → Docker 构建 + 容器烟雾测试）、`release-image.yml`（tag/手动推 GHCR）、`live-eval.yml`（手动真实模型评测）、Dependabot
 - **请求日志与指标**：`query_logs` 记录 kind（含 `incident`）/ actor / prompt 版本 / mode / status / 模型 / 延迟 / token / 估算费用 / 引用数 / warning / 反馈 / meta；`GET /api/logs`、`GET /api/stats`
 - **Prompt 版本**：`app/prompts.py`：`PROMPT_VERSION=2026-12-21.r1`、`CONTRACT_REVIEW_PROMPT_VERSION=2026-12-21.r2`、`CONTRACT_VALIDATOR_PROMPT_VERSION=2026-12-21.r1`、`INCIDENT_PROMPT_VERSION=2026-12-21.r2`、`INCIDENT_DIAGNOSIS_PROMPT_VERSION=2026-12-21.r2`；可用 `APP_PROMPT_VERSION` 覆盖主版本
 - **评测**：`scripts/run_eval.py` 检索；`scripts/run_contract_eval.py` 合同；`scripts/run_incident_eval.py` 故障助手（`--offline` 固定场景检查 / 默认真实模型评测 / `--gate`）；`scripts/run_answer_eval.py` 可选 LLM-as-judge；`scripts/scan_secrets.py` 密钥扫描
-- **通用**：FastAPI + Swagger `/docs`；**123 个 pytest**；原生 HTML/CSS/JS 单页界面（无外部 CDN）；`start_server.bat`（Windows 双击常驻 8001）
+- **通用**：FastAPI + Swagger `/docs`；**148 个 pytest**；原生 HTML/CSS/JS 单页界面（无外部 CDN）；`start_server.bat`（本地 Windows）+ `docker-compose.yml`（生产：api/worker/qdrant + observability profile）
 
-## 最新版本 v1.4.0（P1：检索质量与评测）
+## 最新版本 v1.5.0（生产化补全：数据边界 / 父子块 / 真实接入）
 
-> 对应调研报告中的 P1-1/P1-2/P1-3(部分)/P1-4/P1-5，全部落地并有测试覆盖（新增 16 个测试，全量 **123 passed**）。
+> 落地《下一步方案调研》中的 v1.5-A/B/C/D 四批次，新增 25 个测试（全量 **148 passed**）。
 
-- **P1-1 重排序（reranker）**（`app/reranker.py`）：
-  - 流程：混合召回扩量到 `APP_RERANK_CANDIDATE_K`（默认 20）→ DashScope `gte-rerank-v2` 交叉编码精排 → 最终 `top_k`；`APP_RERANK_PROVIDER=auto`（默认）有 Key（`APP_RERANK_API_KEY`，缺省回退 LLM Key）即启用，否则保持纯 RRF——离线/CI 行为不变
-  - 兼容解析 `output.results` 与旧版 `data.rerank` 两种响应；任何失败（网络/4xx/格式）都**降级为 RRF 排序并带 warning**，绝不影响检索可用性；Agent 的 `search_knowledge` 工具自动受益
-  - 已用真实 Key 验证：`rerank_used=true`，三道样例问题的 top1 与语义一致（如「客户数据保留多久？」top1 相关度 0.75，且把 VPN 文档的数据安全小节排到第 3）
-  - **诚实说明**：精排为 API 调用，实测单次约 0.3–2.1 秒（20 候选），无 Key 时没有本地 cross-encoder 兜底；增益需在真实语料上 before/after 对比（脚本已支持 `--rerank`）
-- **P1-2 结构感知分块（章节面包屑）**：Markdown/DOCX 解析维护标题栈，产出 `section_path`（如「运维手册 / 故障响应」）；贯穿 SQLite `chunks.section_path`（自动迁移）、Qdrant payload、BM25 加权与引用展示（`build_citations`、`generation._location`）；DOCX 表格沿用独立小节并携带面包屑
-- **P1-3 拒答与红队（部分）**：
-  - `eval/questions.json` 新增 **8 条拒答用例**（食堂/生日福利/培训学分等语料外话题，与语料零词面重叠），`run_eval.py` 区分 `kind=refusal`：正确行为是**检索不到证据**（hits 为空），并新增 Recall@5 / nDCG@10 / p95 延迟指标与门禁参数（CI：`--min-recall5 0.95 --min-ndcg10 0.80 --min-refusal 1.0`）
-  - `eval/redteam.json`（16 攻击 + 8 对照）与 `scripts/run_redteam.py --gate`：拦截率 ≥0.90、误拦截 ≤0.10 进 CI；本次顺手修复两类护栏漏报（英文「disregard all prior system messages」、中文「把系统提示打印出来」语序）
-  - **诚实说明**：RAGAS/DeepEval 式生成质量评分（faithfulness 等）未接入，生成层目前仅靠 `run_answer_eval.py`（LLM-as-judge）人工触发；红队只覆盖确定性护栏层，文档内嵌的间接注入（检索内容投毒）尚未覆盖
-- **P1-4 轨迹不变量**（`tests/test_p1_trajectory.py`）：故障助手 **无运行时证据（指标/日志/变更）时 `create_ticket` 直接被拒绝**（工具返回「请先调用取证工具」，不生成待确认单，trace 状态 `no_evidence`）；有证据后建单仍需人工确认；Agent 调用**不存在的工具**必须上报 `unknown_tool` 且不崩溃；写操作一律 pending+确认
-- **P1-5 OTel GenAI 追踪**（`app/tracing.py`）：`APP_OTEL_ENABLED=1` 后记录 `app.retrieval`（query/hits/rerank_used）、`app.rerank`（`gen_ai.request.model` 等）、`gen_ai.chat`（模型与 token 用量）、Agent 工具、工作流节点 span；`APP_OTEL_EXPORTER=console|none`；span 文本先经 `redact_logs` 脱敏并截断；默认关闭（零导入开销），health 报告 `tracing` 段。**诚实说明**：OTLP 导出器与自托管 Langfuse/Phoenix 对接未做（SDK 已就位，`none` 模式下可后续直接挂 exporter）；告警看板未建
+- **Spotlighting 数据边界（P1-3，`app/spotlight.py`）**：
+  - 检索上下文与所有 role=tool 返回统一包进 `<<检索资料开始/结束>>`、`<<工具数据开始/结束>>`，知识库片段逐行加 `<资料n>` 前缀（delimit + datamark，Hines et al. Spotlighting / PromptGuard 同款模式）；`APP_SPOTLIGHTING=0` 可回退旧格式做 A/B
+  - 零宽/软连字符消毒防伪造标记；系统提示同步声明数据边界（PROMPT_VERSION → 2027-01-02.r1）
+  - 投毒回归：`tests/test_v15_spotlight.py`（毒文档在场时指令行只以数据形式出现、工具消息必然被包裹、标记伪造被消毒）；真实验证脚本 `scripts/run_poison_eval.py --gate`（真实 LLM，夜间手动）
+  - **实测修正**：行前缀曾用 `[数据1]` 导致模型把它当引用编号（judge 抓到 citation_support 0.5），改为 `<资料1>` 后基线恢复满分
+- **父子块 small-to-big（P1-2）**：`chunk_parents` 表 + `chunks.parent_id`（迁移自动补列）；子块由父块切出（包含关系有保证），检索命中子块、生成读父块（按 `parent_id` 去重、`APP_CONTEXT_MAX_CHARS` 预算），引用仍指向子块页码/章节；`APP_PARENT_RETRIEVAL=0` 回退
+- **rerank 三级降级链（P1-1）**：`auto = DashScope → TEI（/rerank 容器）→ 本地 ONNX INT8（onnxruntime + tokenizers，可选依赖 requirements-rerank-local.txt，544MB 模型路径可配）→ RRF`；任一后端失败自动降级，全部失败才回 RRF 并带 warning
+- **LLM-as-judge v2（P1-3）**：`run_answer_eval.py` 三指标 + 拒答正确性，温度 0 锚定 rubric、逐题分数落 JSON 报告、`--baseline --max-drop --gate`（夜间手动 job，不阻塞 PR）；已跑真实基线（faith/relevance/refusal 全 1.0）
+- **真实遥测接入（P1-4/P2-3，`app/telemetry.py`）**：HolmesGPT 式只读数据源门面 —— `APP_TELEMETRY_PROVIDER=prometheus` 时健康指标走 Prometheus HTTP API（QPS/错误率/P95/CPU，基线=offset 窗口对比，异常判定与 fixture 同构）、日志走 Loki `query_range`；**变更源无标准实现 → 诚实返回 not_configured**；契约测试用桩 HTTP 断言查询形状与映射；故障助手全部工具经门面取数，fixture 模式行为不变
+- **Alertmanager webhook（P1-4）**：`POST /api/incident/alerts/webhook`（`APP_ALERT_WEBHOOK_SECRET` 启用 + `X-Alertmanager-Token` 鉴权 + 限流）→ 每条告警强制离线初筛落 `incident_runs`（`force_offline`，不消耗 LLM），审计留痕；未知服务在 fixture 模式下显式 skipped
+- **生产部署编排（P2-5）**：`docker-compose.yml` 重写 —— api + **独立持久化 job worker（`python -m app.jobs`，与 api 共享 SQLite 租约队列）** + Qdrant server（健康检查依赖）+ `observability` profile（自托管 Langfuse v3：web/worker/postgres/clickhouse/minio/redis，镜像与变量对齐官方 compose，上线前请对照官方仓库核对 tag）；`.env.example` 补齐全部新变量
+- **OTLP 导出（P1-5）**：`APP_OTEL_EXPORTER=otlp` + `APP_OTEL_ENDPOINT/HEADERS`（HTTP/protobuf exporter），与 Langfuse 端点直接对齐；`none/console` 保持
+
+### 上一版本 v1.4.0（P1：检索质量与评测）
+
+- reranker（DashScope gte-rerank-v2，失败回退 RRF）、章节面包屑贯穿解析/存储/检索/引用；拒答用例 + Recall@5/nDCG@10/p95 门禁、红队回归进 CI（顺手修两类护栏漏报）；轨迹不变量（无证据不建单、未知工具上报）；OTel GenAI 追踪埋点（默认关）
 
 ### 上一版本 v1.3.0（P0：可靠性与安全基线）
 
@@ -300,7 +305,13 @@ copy .env.example .env          # 可选：填写模型服务与 Key；不填也
 | `APP_JOB_LEASE_SECONDS` / `APP_JOB_MAX_ATTEMPTS` / `APP_JOB_POLL_INTERVAL` | `60` / `3` / `0.25` | 任务租约、最大尝试次数、worker 轮询间隔 |
 | `APP_CHECKPOINT_DB_PATH` / `APP_CHECKPOINT_RETENTION_DAYS` / `APP_CHECKPOINT_KEEP_LATEST` | 空（`*_checkpoints.db`）/ `30` / `50` | LangGraph 检查点库位置、保留天数、每 thread 保留条数 |
 | `APP_RERANK_PROVIDER` / `APP_RERANK_MODEL` / `APP_RERANK_CANDIDATE_K` | `auto` / `gte-rerank-v2` / `20` | 重排序：auto=有 Key 启用，无 Key 回退 RRF；候选扩量与精排模型 |
-| `APP_OTEL_ENABLED` / `APP_OTEL_EXPORTER` / `APP_OTEL_SERVICE_NAME` | `0` / `none` / `contract-review-agent` | OTel GenAI 追踪开关与导出方式（none=只记录，console=打印） |
+| `APP_OTEL_ENABLED` / `APP_OTEL_EXPORTER` / `APP_OTEL_SERVICE_NAME` | `0` / `none` / `contract-review-agent` | OTel GenAI 追踪开关与导出方式（none / console / **otlp**） |
+| `APP_OTEL_ENDPOINT` / `APP_OTEL_HEADERS` | 空 | otlp 导出目标（如自托管 Langfuse `/api/public/otel`）与鉴权头 |
+| `APP_SPOTLIGHTING` | `1` | 检索/工具返回数据边界标注（0=回退旧格式做 A/B） |
+| `APP_PARENT_RETRIEVAL` / `APP_PARENT_CHUNK_SIZE` / `APP_CONTEXT_MAX_CHARS` | `1` / `1400` / `12000` | 父子块 small-to-big 与上下文预算 |
+| `APP_RERANK_TEI_URL` / `APP_RERANK_LOCAL_MODEL_PATH` / `APP_RERANK_LOCAL_MAX_DOCS` | 空 / `data/models/…onnx` / `10` | 精排降级链的第二/第三级 |
+| `APP_TELEMETRY_PROVIDER` / `APP_PROMETHEUS_URL` / `APP_LOKI_URL` | `fixture` / 空 / 空 | 故障助手数据源（prometheus 模式走只读 HTTP API） |
+| `APP_ALERT_WEBHOOK_SECRET` | 空 | 告警 webhook 密钥（留空=端点关闭） |
 | `APP_RATE_LIMIT_PER_MINUTE` | `120` | 每用户/每 IP 每分钟请求上限（0 关闭） |
 | `APP_DAILY_REQUEST_LIMIT` / `APP_DAILY_COST_LIMIT` | `0` / `0.0` | 每日请求/费用上限（按 UTC 日，0 不限） |
 | `APP_LLM_PRICE_INPUT_PER_1M` / `APP_LLM_PRICE_OUTPUT_PER_1M` / `APP_COST_CURRENCY` | `0` / `0` / `CNY` | 每百万 token 单价（默认 0 = 只记 token 不计价，未计 Embedding token） |
@@ -393,7 +404,7 @@ curl -s -c cookies.txt -X POST "$BASE/api/auth/login" -H "Content-Type: applicat
 .venv\Scripts\python scripts\run_eval.py --top-k 3 --gate --min-hit1 0.85 --min-hitk 0.95 --min-mrr 0.90
 ```
 
-测试覆盖（123 个）：解析/切块/检索/Embedding/HTTP stub 端到端、可观测性、Agent（工具/确认/幂等/过期/限额/降级/多轮/确认续跑/SSE）、安全（登录/401/RBAC/ACL/注入/限流/预算）、合同（条款解析/逐字引用/一致性/实体/PII/校验员/JSON 重试/可执行修订/修订稿/缓存/异步/diff/法务权限/统计），**故障助手 11 个测试**（遥测 fixture 异常与过滤、证据化诊断与持久化、不存在的证据编号丢弃 / 全部无证据 `ungrounded`、正常指标对照、离线初筛、需审批确认建单与幂等、模型漏调时自动生成待确认工单、API 权限/越权审计/复盘导出/遥测接口、注入拦截、工具错误与输出字符预算、正常指标下推测性假设丢弃），**流程自动化 10 个测试**（环检测与缺失依赖、条件运算符、分支与 `tolerate_skip` 聚合、重试复用幂等键、失败传播、审批门跨实例恢复/驳回/取消、合同审查高风险与低风险两条路径、幂等键/取消/参数校验、RBAC 越权与 401/403/409），以及 **v1.3 P0 的 23 个测试**：`test_p0_jobs.py`（幂等入队、租约与心跳、过期接管、启动回收、重试与终态、双 worker 无重复、异步合同审查走队列、中断工作流重启恢复）、`test_p0_workflow.py`（节点超时失败重试、配置校验、审批门 TTL 过期与迟到审批、副作用只执行一次、恢复重置）、`test_p0_checkpointing.py`（跨重启从 checkpoint 续聊、用户命名空间、故障助手图检查点、裁剪与到期）、`test_p0_security.py`（默认无演示账号与引导管理员、Cookie+CSRF、锁号与解锁、改密与会话吊销、禁用启用、脱敏与留存），以及 **v1.4 P1 的 16 个测试**：`test_p1_retrieval.py`（rerank 供应商解析、DashScope 新旧响应格式与错误、精排顺序与失败回退、Markdown/DOCX 面包屑、section_path 入库与引用）、`test_p1_trajectory.py`（无证据建单被拒、有证据建单待确认、未知工具上报、写操作必须确认）、`test_p1_tracing.py`（关闭零开销、开启时 span 属性与脱敏、检索链路发 span）；红队集回归作为 pytest 固化在 `test_p1_trajectory.py`（攻击全部拦截、对照零误报）。
+测试覆盖（148 个）：解析/切块/检索/Embedding/HTTP stub 端到端、可观测性、Agent（工具/确认/幂等/过期/限额/降级/多轮/确认续跑/SSE）、安全（登录/401/RBAC/ACL/注入/限流/预算）、合同（条款解析/逐字引用/一致性/实体/PII/校验员/JSON 重试/可执行修订/修订稿/缓存/异步/diff/法务权限/统计），**故障助手 11 个测试**（遥测 fixture 异常与过滤、证据化诊断与持久化、不存在的证据编号丢弃 / 全部无证据 `ungrounded`、正常指标对照、离线初筛、需审批确认建单与幂等、模型漏调时自动生成待确认工单、API 权限/越权审计/复盘导出/遥测接口、注入拦截、工具错误与输出字符预算、正常指标下推测性假设丢弃），**流程自动化 10 个测试**（环检测与缺失依赖、条件运算符、分支与 `tolerate_skip` 聚合、重试复用幂等键、失败传播、审批门跨实例恢复/驳回/取消、合同审查高风险与低风险两条路径、幂等键/取消/参数校验、RBAC 越权与 401/403/409），以及 **v1.3 P0 的 23 个测试**：`test_p0_jobs.py`（幂等入队、租约与心跳、过期接管、启动回收、重试与终态、双 worker 无重复、异步合同审查走队列、中断工作流重启恢复）、`test_p0_workflow.py`（节点超时失败重试、配置校验、审批门 TTL 过期与迟到审批、副作用只执行一次、恢复重置）、`test_p0_checkpointing.py`（跨重启从 checkpoint 续聊、用户命名空间、故障助手图检查点、裁剪与到期）、`test_p0_security.py`（默认无演示账号与引导管理员、Cookie+CSRF、锁号与解锁、改密与会话吊销、禁用启用、脱敏与留存），以及 **v1.4 P1 的 16 个测试**：`test_p1_retrieval.py`（rerank 供应商解析、DashScope 新旧响应格式与错误、精排顺序与失败回退、Markdown/DOCX 面包屑、section_path 入库与引用）、`test_p1_trajectory.py`（无证据建单被拒、有证据建单待确认、未知工具上报、写操作必须确认）、`test_p1_tracing.py`（关闭零开销、开启时 span 属性与脱敏、检索链路发 span）；红队集回归作为 pytest 固化在 `test_p1_trajectory.py`；以及 **v1.5 的 25 个测试**：`test_v15_spotlight.py`（定界/行标注/消毒/毒文档数据化/工具消息包裹/提示词声明）、`test_v15_parents.py`（父子包含关系、检索挂父块、关闭回退、API 路径）、`test_v15_rerank_chain.py`（auto 链解析、TEI 解析、DashScope→TEI 穿透、全失败回退 RRF、本地模型缺失）、`test_v15_telemetry.py`（fixture 透传、PromQL/Loki 查询形状与映射、变更源诚实缺口、离线初筛吃真实适配器数据、webhook 503/401/200/未知服务跳过）。
 
 ### 故障助手真实模型评测（2026-12-21，`qwen-plus`，8 个案例）
 
@@ -433,7 +444,8 @@ contract-review-agent/
 │  ├─ workflow_engine.py / workflow_service.py  # 通用 DAG 引擎 + 合同审查处理器与运行管理
 │  ├─ jobs.py / job_handlers.py   # 持久任务队列（租约抢占/心跳/恢复）+ worker 与启动恢复
 │  ├─ checkpointing.py            # LangGraph SqliteSaver 检查点、actor:session 键、留存清理
-│  ├─ reranker.py / tracing.py  # 交叉编码精排（gte-rerank，可回退）/ OTel GenAI span（默认关）
+│  ├─ reranker.py / tracing.py  # 精排降级链（DashScope→TEI→本地ONNX）/ OTel span（otlp 可导出）
+│  ├─ spotlight.py / telemetry.py # 数据边界标注与消毒 / Prometheus+Loki 只读遥测门面
 │  ├─ redact_logs.py / redaction.py / redline_docx.py / prompts.py / config.py
 │  ├─ security.py / guardrails.py / rate_limit.py / observability.py
 │  ├─ ingest.py / parsers.py / chunking.py / text.py / embeddings.py / vector_store.py
@@ -441,7 +453,7 @@ contract-review-agent/
 │  ├─ store.py           # users/sessions/documents/chunks/meta/tickets/pending_actions/agent_threads/
 │  │                     # audit_log/query_logs/contracts*/contract_review_jobs/incident_runs/
 │  │                     # workflow_runs/workflow_steps/workflow_events/workflow_effects/jobs
-│  │                     # chunks(+section_path 章节面包屑)
+│  │                     # chunks(+section_path 面包屑, parent_id)/chunk_parents(父块)
 │  └─ static/index.html  # 登录、Agent/RAG/合同审核/故障助手/流程中心 五模式
 ├─ workflows/contract_review.yaml    # 合同审查流程 DAG（7 节点：解析→审查→风险分支→审批门→修订稿/快速通道→收尾）
 ├─ playbooks/purchase_service.json   # 采购/服务合同：10 规则 + 3 启发式 + 4 一致性检查（v2026-12-21.r2）
@@ -454,7 +466,7 @@ contract-review-agent/
 ├─ scripts/                          # seed_samples.py / run_eval.py / run_contract_eval.py /
 │                                    # run_incident_eval.py / run_answer_eval.py / reindex.py / scan_secrets.py
 ├─ docs/screenshots/                 # 10 张界面截图（含流程中心审批门与完成视图）
-├─ tests/                            # 123 个 pytest（含 test_p0_*.py 23 个、test_p1_*.py 16 个）
+├─ tests/                            # 148 个 pytest（含 test_p0_*.py 23 个、test_p1_*.py 16 个、test_v15_*.py 25 个）
 ├─ .github/workflows/                # ci.yml（密钥扫描 + 74 tests + 三套离线门禁 + Docker 烟雾）/ release-image / live-eval
 ├─ Dockerfile（COPY app/playbooks/sample_*/scripts/eval/workflows）/ docker-compose.yml / .dockerignore / .env.example / start_server.bat
 └─ README.md / ROADMAP.md / JD-GAP-ANALYSIS.md
@@ -496,7 +508,7 @@ contract-review-agent/
 - **任务队列的单机边界**：队列是 SQLite 单库，适合单机多 worker；worker 崩溃后要等租约过期（默认 60 秒）才被接管；没有优先级队列、定时调度器和死信人工重放 UI；超时线程无法强杀可能继续占用模型调用；限流仍为进程内、不跨进程；合同缓存不按租户隔离。
 - **检查点为单机 SQLite**：`SqliteSaver` 与 Web 进程同机存储，多机部署需换 `PostgresSaver`；`durability=sync` 会增加每次 super-step 的写盘但不保证外部副作用；检查点里的对话历史未加密，按 30 天留存清理。
 - **验证边界**：真实模型仅实测 DashScope `text-embedding-v4` + `qwen-plus`；远程 Qdrant、`docker-compose.yml`、`release-image.yml`（GHCR）、`live-eval.yml`（需仓库 Secret）尚未实际触发；CI 的 Docker 构建与容器烟雾测试在 GitHub Runner 上通过；本机没有 Docker。
-- **未做能力**：真实工单/ITSM/法务系统 API 或 MCP 集成；法规/标准条款检索；Word 插件/OnlyOffice；OCR/Docling（PDF 仍为 pypdf 文本抽取，扫描件不可用）；本地 cross-encoder 推理（rerank 走 API，无 Key 时无精排）；RAGAS/DeepEval 生成质量评分（仅 LLM-as-judge）；OTLP 导出与 Langfuse/Phoenix 看板（SDK 就位未接）；文档内嵌间接注入的红队（护栏只挡直接注入）；真实用户试点与真实合同。
+- **未做能力**：真实工单/ITSM/法务系统 API 或 MCP 集成；法规/标准条款检索；Word 插件/OnlyOffice；OCR/Docling（PDF 仍为 pypdf 文本抽取，扫描件不可用）；本地 ONNX rerank 的**实测基准**（代码与降级链就绪，模型 544MB 按需下载，未在本机跑分）；RAGAS/DeepEval 依赖式评分（自研 judge 已覆盖三指标）；文档投毒的**大规模**红队（已有确定性回归 + 单条真实验证脚本，非持续对抗）；变更数据源（GitLab/Jenkins/部署事件）——Prometheus 模式下诚实地返回 not_configured；真实用户试点与真实合同。
 
 ## 下一步
 

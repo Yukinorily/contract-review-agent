@@ -53,17 +53,54 @@ def ingest_bytes(
 
     pages = parse_document(filename, data)
     drafts = []
+    parents: list[dict] = []
+    parent_counter = 0
     for page in pages:
-        drafts.extend(
-            chunk_text(
+        if settings.parent_retrieval and page.text.strip():
+            # v1.5 small-to-big (LangChain ParentDocumentRetriever pattern):
+            # children are cut FROM their parent so containment is guaranteed;
+            # retrieval hits children, generation reads the parent.
+            page_parents = chunk_text(
+                page.text,
+                page=page.page,
+                section=page.section,
+                section_path=page.section_path,
+                chunk_size=settings.parent_chunk_size,
+                overlap=settings.parent_overlap,
+            )
+            for page_parent in page_parents:
+                parent_index = parent_counter
+                parent_counter += 1
+                parents.append(
+                    {
+                        "parent_index": parent_index,
+                        "content": page_parent.text,
+                        "page": page.page,
+                        "section": page.section,
+                        "section_path": page.section_path or "",
+                        "char_count": len(page_parent.text),
+                    }
+                )
+                for child in chunk_text(
+                    page_parent.text,
+                    page=page.page,
+                    section=page.section,
+                    section_path=page.section_path,
+                    chunk_size=settings.chunk_size,
+                    overlap=settings.chunk_overlap,
+                ):
+                    child.parent_index = parent_index
+                    drafts.append(child)
+        else:
+            for child in chunk_text(
                 page.text,
                 page=page.page,
                 section=page.section,
                 section_path=page.section_path,
                 chunk_size=settings.chunk_size,
                 overlap=settings.chunk_overlap,
-            )
-        )
+            ):
+                drafts.append(child)
     if not drafts:
         raise ValueError("未切分出有效文本块")
 
@@ -121,13 +158,14 @@ def ingest_bytes(
                 "page": draft.page,
                 "section": draft.section,
                 "section_path": draft.section_path or "",
+                "parent_index": getattr(draft, "parent_index", None),
                 "char_count": len(draft.text),
                 "tokens": tokenize(draft.text),
             }
         )
 
     try:
-        chunk_ids = store.insert_document(settings.db_path, document, chunks)
+        chunk_ids, parent_ids_by_index = store.insert_document(settings.db_path, document, chunks, parents)
     except sqlite3.IntegrityError:
         existing = store.get_document_by_sha(settings.db_path, digest)
         if existing:
@@ -142,6 +180,7 @@ def ingest_bytes(
             "page": draft.page,
             "section": draft.section,
             "section_path": draft.section_path or "",
+            "parent_id": parent_ids_by_index.get(getattr(draft, "parent_index", None)) if getattr(draft, "parent_index", None) is not None else None,
             "department": department,
             "classification": classification,
         }

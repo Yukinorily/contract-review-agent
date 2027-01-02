@@ -40,6 +40,7 @@ def chunk_payload(chunk: dict) -> dict:
         "page": chunk.get("page"),
         "section": chunk.get("section"),
         "section_path": chunk.get("section_path") or "",
+        "parent_id": chunk.get("parent_id"),
         "department": chunk.get("department") or "general",
         "classification": chunk.get("classification") or "internal",
     }

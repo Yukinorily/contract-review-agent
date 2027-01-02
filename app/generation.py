@@ -18,19 +18,59 @@ def _location(hit: dict) -> str:
     location = hit.get("section_path") or hit.get("section")
     if location:
         parts.append(str(location))
+    if hit.get("source_note"):
+        parts.append(str(hit["source_note"]))
     return " / ".join(parts)
 
 
-def build_context(hits: list[dict]) -> str:
-    return "\n\n".join(
-        f"[{number}] 来源：{_location(hit)}\n{hit['content']}" for number, hit in enumerate(hits, start=1)
-    )
+def build_context(hits: list[dict], settings: Settings | None = None) -> str:
+    """Assemble the knowledge-base context.
+
+    v1.5 small-to-big: when a hit carries ``parent_content`` the generation stage
+    reads the larger parent chunk while citations keep pointing at the precise
+    child. Blocks are deduplicated by parent, capped by
+    ``settings.context_max_chars``, and wrapped with Spotlighting markers.
+    """
+    from . import spotlight
+
+    blocks: list[dict] = []
+    used_parents: set[int] = set()
+    used_children: set[int] = set()
+    budget = settings.context_max_chars if settings else 12000
+    used_chars = 0
+    for hit in hits:
+        parent_id = hit.get("parent_id")
+        parent_content = hit.get("parent_content")
+        use_parent = (
+            settings is not None
+            and settings.parent_retrieval
+            and parent_id
+            and parent_id not in used_parents
+            and parent_content
+        )
+        if use_parent:
+            used_parents.add(parent_id)
+        elif hit["id"] in used_children:
+            continue  # same child already included via its parent or an earlier hit
+        else:
+            used_children.add(hit["id"])
+        content = parent_content if use_parent else hit["content"]
+        block_chars = len(content)
+        if blocks and used_chars + block_chars > budget:
+            continue  # budget exhausted; earlier blocks stay
+        used_chars += block_chars
+        block = dict(hit)
+        block["content"] = content
+        if use_parent:
+            block["source_note"] = "父级上下文"
+        blocks.append(block)
+    return spotlight.wrap_documents(blocks, settings)
 
 
 def _call_llm(settings: Settings, question: str, hits: list[dict]) -> tuple[str, dict]:
     messages = [
         {"role": "system", "content": RAG_SYSTEM_PROMPT},
-        {"role": "user", "content": f"资料：\n{build_context(hits)}\n\n问题：{question}"},
+        {"role": "user", "content": f"资料：\n{build_context(hits, settings)}\n\n问题：{question}"},
     ]
     with tracing.span(
         settings,
@@ -93,7 +133,7 @@ def extractive_answer(hits: list[dict]) -> str:
 def _rag_messages(question: str, hits: list[dict]) -> list[dict]:
     return [
         {"role": "system", "content": RAG_SYSTEM_PROMPT},
-        {"role": "user", "content": f"资料：\n{build_context(hits)}\n\n问题：{question}"},
+        {"role": "user", "content": f"资料：\n{build_context(hits, settings)}\n\n问题：{question}"},
     ]
 
 

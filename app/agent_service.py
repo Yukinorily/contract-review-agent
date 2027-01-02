@@ -22,7 +22,7 @@ from typing import Any, Callable, TypedDict
 import httpx
 from langgraph.graph import END, START, StateGraph
 
-from . import checkpointing, observability, security, store, tracing
+from . import checkpointing, observability, security, spotlight, store, tracing
 from .config import Settings
 from .embeddings import EmbeddingProvider
 from .guardrails import screen_question
@@ -294,7 +294,10 @@ def build_agent_graph(
             "app.agent_tools",
             {"app.agent.thread_id": thread_id or "-", "app.agent.max_tool_calls": settings.agent_max_tool_calls},
         ):
-            return _tools_node_impl(state)
+            result = _tools_node_impl(state)
+            # v1.5 Spotlighting: every role=tool payload reads as data, not instructions.
+            result["messages"] = spotlight.spotlight_tool_messages(list(result.get("messages") or []), settings)
+            return result
 
     def _tools_node_impl(state: AgentState) -> AgentState:
         messages = list(state.get("messages", []))
@@ -929,11 +932,17 @@ def resume_after_confirmation(
     for index in range(len(messages) - 1, -1, -1):
         item = messages[index]
         if item.get("role") == "tool" and (not tool_call_id or item.get("tool_call_id") == tool_call_id):
-            messages[index] = {**item, "content": result_text}
+            messages[index] = {**item, "content": spotlight.wrap_tool_payload(result_text, settings)}
             replaced = True
             break
     if not replaced:
-        messages.append({"role": "tool", "tool_call_id": tool_call_id or "confirmation", "content": result_text})
+        messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": tool_call_id or "confirmation",
+                "content": spotlight.wrap_tool_payload(result_text, settings),
+            }
+        )
 
     def elapsed() -> float:
         return round((time.perf_counter() - started) * 1000, 1)

@@ -331,7 +331,7 @@ def test_gate_rejection_skips_downstream_and_cancel_stops_waiting_run(tmp_path):
 def test_contract_workflow_high_risk_path_end_to_end(tmp_path):
     client = make_client(tmp_path)
     health = client.get("/api/health").json()
-    assert health["version"] == "1.4.0"
+    assert health["version"] == "1.5.0"
     automation = health["workflow_automation"]
     assert automation["enabled"] is True
     assert [item["id"] for item in automation["definitions"]] == ["contract_review"]

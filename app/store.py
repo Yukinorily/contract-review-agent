@@ -30,11 +30,24 @@ CREATE TABLE IF NOT EXISTS chunks (
     page INTEGER,
     section TEXT,
     section_path TEXT NOT NULL DEFAULT '',
+    parent_id INTEGER,
     char_count INTEGER NOT NULL DEFAULT 0,
     tokens_json TEXT NOT NULL,
     vector_json TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS idx_chunks_doc_id ON chunks(doc_id);
+CREATE TABLE IF NOT EXISTS chunk_parents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    parent_index INTEGER NOT NULL,
+    content TEXT NOT NULL,
+    page INTEGER,
+    section TEXT,
+    section_path TEXT NOT NULL DEFAULT '',
+    char_count INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(doc_id, parent_index)
+);
+CREATE INDEX IF NOT EXISTS idx_chunk_parents_doc ON chunk_parents(doc_id);
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -377,6 +390,8 @@ def init_db(db_path: Path) -> None:
         connection.execute("CREATE INDEX IF NOT EXISTS idx_contract_reviews_cache ON contract_reviews(cache_key)")
         # v1.3 P0-4 account baseline migrations
         _ensure_column(connection, "chunks", "section_path", "TEXT NOT NULL DEFAULT ''")
+        _ensure_column(connection, "chunks", "parent_id", "INTEGER")
+        connection.execute("CREATE INDEX IF NOT EXISTS idx_chunks_parent ON chunks(parent_id)")
         _ensure_column(connection, "users", "failed_attempts", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(connection, "users", "locked_until", "TEXT")
         _ensure_column(connection, "users", "password_changed_at", "TEXT")
@@ -439,8 +454,17 @@ def get_document_by_sha(db_path: Path, sha256: str) -> dict | None:
     return dict(row) if row else None
 
 
-def insert_document(db_path: Path, document: dict, chunks: list[dict]) -> list[int]:
-    """Insert a document and its chunks; returns chunk ids ordered by chunk_index."""
+def insert_document(
+    db_path: Path,
+    document: dict,
+    chunks: list[dict],
+    parents: list[dict] | None = None,
+) -> tuple[list[int], dict[int, int]]:
+    """Insert a document, its parent chunks and child chunks.
+
+    Returns ``(child_chunk_ids, {parent_index: parent_row_id})`` so the ingest
+    pipeline can attach real parent ids to Qdrant payloads after the insert.
+    """
     with connect(db_path) as connection:
         connection.execute(
             "INSERT INTO documents (id, filename, mime, size_bytes, sha256, num_chunks, created_at, "
@@ -458,9 +482,25 @@ def insert_document(db_path: Path, document: dict, chunks: list[dict]) -> list[i
                 document.get("uploaded_by") or "system",
             ),
         )
+        parent_ids: dict[int, int] = {}
+        for parent in parents or []:
+            cursor = connection.execute(
+                "INSERT INTO chunk_parents (doc_id, parent_index, content, page, section, section_path, char_count) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    document["id"],
+                    int(parent.get("parent_index") or 0),
+                    parent["content"],
+                    parent.get("page"),
+                    parent.get("section"),
+                    parent.get("section_path") or "",
+                    int(parent.get("char_count") or 0),
+                ),
+            )
+            parent_ids[int(parent.get("parent_index") or 0)] = int(cursor.lastrowid)
         connection.executemany(
-            "INSERT INTO chunks (doc_id, chunk_index, content, page, section, section_path, char_count, tokens_json, vector_json) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO chunks (doc_id, chunk_index, content, page, section, section_path, parent_id, char_count, tokens_json, vector_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (
                     chunk["doc_id"],
@@ -469,6 +509,7 @@ def insert_document(db_path: Path, document: dict, chunks: list[dict]) -> list[i
                     chunk["page"],
                     chunk["section"],
                     chunk.get("section_path") or "",
+                    parent_ids.get(int(chunk["parent_index"])) if chunk.get("parent_index") is not None else None,
                     chunk["char_count"],
                     json.dumps(chunk["tokens"], ensure_ascii=False),
                     "[]",
@@ -479,7 +520,7 @@ def insert_document(db_path: Path, document: dict, chunks: list[dict]) -> list[i
         rows = connection.execute(
             "SELECT id FROM chunks WHERE doc_id = ? ORDER BY chunk_index", (document["id"],)
         ).fetchall()
-    return [int(row["id"]) for row in rows]
+    return [int(row["id"]) for row in rows], parent_ids
 
 
 def delete_document(db_path: Path, doc_id: str) -> bool:
@@ -520,7 +561,7 @@ def fetch_chunks(
     where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
     with connect(db_path) as connection:
         rows = connection.execute(
-            "SELECT c.id, c.doc_id, c.chunk_index, c.content, c.page, c.section, c.section_path, "
+            "SELECT c.id, c.doc_id, c.chunk_index, c.content, c.page, c.section, c.section_path, c.parent_id, "
             "c.tokens_json, d.filename, d.department, d.classification, d.uploaded_by "
             "FROM chunks c JOIN documents d ON d.id = c.doc_id "
             f"{where}ORDER BY c.id",
@@ -2405,3 +2446,16 @@ def prune_old_records(
         "audit_cutoff": audit_cutoff,
         "query_log_cutoff": query_cutoff,
     }
+
+
+def fetch_chunk_parents(db_path: Path, parent_ids: list[int]) -> dict[int, dict]:
+    """Load parent chunks by id (v1.5 small-to-big retrieval)."""
+    ids = [int(value) for value in parent_ids if value]
+    if not ids:
+        return {}
+    placeholders = ", ".join("?" for _ in ids)
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            f"SELECT * FROM chunk_parents WHERE id IN ({placeholders})", ids
+        ).fetchall()
+    return {int(row["id"]): dict(row) for row in rows}

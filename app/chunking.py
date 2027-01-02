@@ -12,6 +12,8 @@ class ChunkDraft:
     page: int | None = None
     section: str | None = None
     section_path: str | None = None
+    # v1.5: index of the parent chunk this draft belongs to (None = page-level cut)
+    parent_index: int | None = None
 
 
 def _flush(buffer: list[str]) -> str:

@@ -1,4 +1,4 @@
-"""FastAPI entrypoint for the enterprise knowledge base, contract review, incident copilot & workflow automation platform (v1.4).
+"""FastAPI entrypoint for the enterprise knowledge base, contract review, incident copilot & workflow automation platform (v1.5).
 
 v1.0: local login + RBAC, document/contract department & classification ACL
 enforced in both Qdrant and BM25 retrieval, guardrails, rate limiting, daily
@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi import Body, Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -168,14 +168,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="企业知识库、合同审核与故障助手平台",
         description=(
-            "企业知识库、LangGraph Agent、合同审核、故障响应 Copilot 与流程自动化平台 v1.4.0：本地登录/RBAC（含法务复核角色）、Cookie 会话 + CSRF、"
+            "企业知识库、LangGraph Agent、合同审核、故障响应 Copilot 与流程自动化平台 v1.5.0：本地登录/RBAC（含法务复核角色）、Cookie 会话 + CSRF、"
             "文档与合同部门/密级过滤、工具授权与人工确认、多轮会话、SSE 流式回答、合同条款解析与规则审查、"
             "可执行修订与 Word 修订稿导出、独立校验、PII 脱敏、异步审查任务、版本对比与规则统计；"
             "故障助手提供指标/日志/变更/Runbook 证据收集、结构化诊断与证据校验、故障工单人工确认和复盘导出；"
             "流程自动化提供 YAML/JSON DAG 工作流引擎：拓扑排序、条件分支、重试与幂等键、人工审批门挂起/恢复（TTL）、节点超时、崩溃恢复、步骤快照与事件日志；" 
-            "v1.4 增加交叉编码重排序（可选 DashScope gte-rerank）、结构感知分块（章节面包屑）、拒答/红队评测门禁、Agent 轨迹不变量与 OTel GenAI 追踪；v1.3 含持久化任务队列、LangGraph 检查点、账号安全基线与日志脱敏。"
+            "v1.5 增加 Spotlighting 数据边界（检索/工具返回定界+行级标注）、父子块 small-to-big 检索、rerank 三级降级链（DashScope→TEI→本地 ONNX）、LLM-as-judge 三指标基线门禁、Prometheus/Loki 只读遥测适配器与 Alertmanager 告警 webhook、生产部署 compose（含独立 worker 与自托管 Langfuse）；v1.4/v1.3 含 rerank/面包屑/拒答红队/OTel/任务队列/检查点/账号基线。"
         ),
-        version="1.4.0",
+        version="1.5.0",
     )
     app.state.settings = settings
     app.state.provider = provider
@@ -524,7 +524,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         status = index_status(settings, provider, vector_store)
         return {
             "status": "ok",
-            "version": "1.4.0",
+            "version": "1.5.0",
             "llm_configured": settings.llm_enabled,
             "llm_model": settings.llm_model if settings.llm_enabled else None,
             "prompt_version": observability.active_prompt_version(settings),
@@ -613,10 +613,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "dim": status["embedding_dim"],
                 "startup": index_info,
             },
-            "retrieval": "hybrid_rrf(bm25 + qdrant cosine) + acl_filter + thresholds + optional cross-encoder rerank",
+            "retrieval": "hybrid_rrf(bm25 + qdrant cosine) + acl_filter + thresholds + cross-encoder rerank chain + small-to-big parents",
+            "spotlighting": {
+                "enabled": settings.spotlighting,
+                "markers": ["<<检索资料开始/结束>>", "<<工具数据开始/结束>>", "<资料n> 行前缀"],
+                "zero_width_sanitized": True,
+            },
+            "parents": {
+                "enabled": settings.parent_retrieval,
+                "parent_chunk_size": settings.parent_chunk_size,
+                "parent_overlap": settings.parent_overlap,
+                "context_max_chars": settings.context_max_chars,
+            },
+            "telemetry": {
+                "provider": settings.telemetry_provider,
+                "prometheus_configured": bool(settings.prometheus_url),
+                "loki_configured": bool(settings.loki_url),
+                "read_only": True,
+                "alert_webhook_enabled": bool(settings.alert_webhook_secret),
+                "alert_webhook": "POST /api/incident/alerts/webhook (X-Alertmanager-Token)",
+            },
             "rerank": {
                 "provider": settings.rerank_provider,
-                "resolved_provider": rerank_service.build_reranker(settings).name,
+                "resolved_provider": rerank_service.build_reranker(settings).primary_backend,
                 "model": settings.rerank_model,
                 "candidate_k": settings.rerank_candidate_k,
                 "fallback": "RRF order on error/missing key",
@@ -1421,6 +1440,68 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ],
             "counts": store.count_jobs(settings.db_path),
         }
+
+    # ------------------------------------------------- alert webhook (v1.5 P1-4)
+    @app.post("/api/incident/alerts/webhook")
+    def incident_alert_webhook(request: Request, payload: dict | None = Body(default=None)) -> dict:
+        """Alertmanager-style webhook -> deterministic offline triage run.
+
+        Disabled unless APP_ALERT_WEBHOOK_SECRET is set; authenticated via
+        X-Alertmanager-Token / X-Webhook-Token; strictly read-only (the run is
+        a triage draft, remediation stays behind the approval pipeline).
+        """
+        if not settings.alert_webhook_secret:
+            raise HTTPException(status_code=503, detail="告警 webhook 未启用：请设置 APP_ALERT_WEBHOOK_SECRET")
+        token = request.headers.get("x-alertmanager-token") or request.headers.get("x-webhook-token") or ""
+        if not token or not secrets.compare_digest(token, settings.alert_webhook_secret):
+            store.audit(settings.db_path, "alert-webhook", "incident_alert_webhook", {}, "forbidden")
+            raise HTTPException(status_code=401, detail="无效的 webhook 凭据")
+        ip = request.client.host if request.client else "unknown"
+        allowed, retry_after = limiter.allow(f"webhook:{ip}", 60)
+        if not allowed:
+            raise HTTPException(status_code=429, detail="告警过于频繁",
+                                headers={"Retry-After": str(max(1, int(retry_after) + 1))})
+        payload = payload or {}
+        alerts = payload.get("alerts") or []
+        if not isinstance(alerts, list) or not alerts:
+            raise HTTPException(status_code=422, detail="缺少 alerts 数组")
+        accepted: list[dict] = []
+        skipped: list[dict] = []
+        for alert in alerts[:5]:
+            if not isinstance(alert, dict):
+                continue
+            labels = alert.get("labels") or {}
+            annotations = alert.get("annotations") or {}
+            summary = str(annotations.get("summary") or labels.get("alertname") or "未命名告警")[:200]
+            service_raw = str(labels.get("service") or labels.get("instance") or summary)
+            service = incident_data.normalize_service(service_raw)
+            if settings.telemetry_provider != "prometheus" and not service:
+                skipped.append({"summary": summary, "reason": "未知服务（fixture 数据源仅支持纳管服务）"})
+                continue
+            message = (
+                f"Alertmanager 告警：{summary}（服务 {service or service_raw}）。"
+                "请收集该服务的健康指标、异常日志与最近变更，并给出初步排查建议。"
+            )
+            result = incident_service.run_incident(
+                settings,
+                provider,
+                vector_store,
+                message,
+                actor="alert-webhook",
+                user=None,
+                thread_id=f"alert_{uuid.uuid4().hex[:10]}",
+                scenario=service or "none",
+                force_offline=True,
+            )
+            accepted.append({"service": result.get("service"), "run_id": result.get("run_id")})
+            store.audit(
+                settings.db_path,
+                "alert-webhook",
+                "incident_alert_webhook",
+                {"summary": summary, "service": result.get("service"), "run_id": result.get("run_id")},
+                "accepted",
+            )
+        return {"ok": True, "accepted": len(accepted), "skipped": skipped, "runs": accepted}
 
     # ------------------------------------------------- workflow automation v1.2
     def _visible_run_or_404(run_id: str, user: dict) -> dict:

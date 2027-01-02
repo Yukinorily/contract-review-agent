@@ -1,6 +1,6 @@
 # 版本迭代路线图
 
-> 当前最新版本：**v1.4.0（+ P1 检索质量与评测）**；下方按版本从早到晚记录迭代历史与剩余待办。
+> 当前最新版本：**v1.5.0（生产化补全：数据边界/父子块/真实接入）**；下方按版本从早到晚记录迭代历史与剩余待办。
 
 > 原则：每一版都能独立运行、可评测、可演示；优先补 JD 里权重最高但 v0.1 还缺的能力。
 > 参考仓库在项目根目录 `references/`（浅克隆），对应关系写在每一步里。
@@ -197,6 +197,23 @@
 - [ ] 本地/小型 cross-encoder 兜底（无 Key 时仍有精排）；OTLP 导出 + 自托管 Langfuse/Phoenix 看板与告警
 - [ ] 条款级父子块（小块检索、父块生成）；PDF 解析升级（Docling）与 OCR
 - [ ] 故障案例扩到 30–50（含级联）与 pass^k 稳定性门禁；真实遥测/工单接入（P2）
+
+## v1.5 生产化补全（2027-01-02 已完成）
+
+已完成（148 个 pytest，其中 `tests/test_v15_*.py` 25 个）：
+- [x] **Spotlighting 数据边界**：`app/spotlight.py`（delimit+datamark+消毒），检索/Agent/故障助手全部工具返回接入，系统提示同步（PROMPT_VERSION 2027-01-02.r1）；投毒 pytest 回归 + `run_poison_eval.py --gate` 真实验证；实测发现并修复「[数据1] 被当引用编号」的标注格式冲突
+- [x] **父子块 small-to-big**：`chunk_parents` + `chunks.parent_id` 迁移，子块由父块切出，检索挂父块、生成预算内去重取父块，引用保持子块粒度
+- [x] **rerank 降级链**：DashScope → TEI → 本地 ONNX INT8（可选依赖）→ RRF，任一失败自动降级
+- [x] **LLM-as-judge v2**：三指标 + 拒答正确性、基线对比门禁、JSON 报告；真实基线 faith/relevance/refusal=1.0
+- [x] **真实遥测**：`app/telemetry.py` 只读门面（Prometheus 指标/基线对比、Loki 日志、变更源诚实缺口），故障助手工具全部切换；Alertmanager webhook（密钥+限流+强制离线初筛落 run）
+- [x] **生产编排**：compose 重写（api/worker/qdrant + observability profile 自托管 Langfuse v3）；OTLP/HTTP 导出（依赖 + 端点/头配置）
+- [x] 本地库重建（26 chunks / 26 parents，全部带 parent_id）
+
+仍待：
+- [ ] 本地 ONNX rerank 实测基准（下载 544MB 模型跑 p95/Recall 对比）；TEI 容器联调
+- [ ] 投毒大规模红队（持续对抗）与 RAGAS 对齐校准；golden 集扩到 80–150
+- [ ] 变更数据源（GitLab/Jenkins/部署事件 webhook 入 Loki 或专用表）
+- [ ] 真实环境演练：compose 全栈起一套（含 Langfuse），跑一次告警闭环
 
 ## 面试时应该能讲清的 6 件事
 

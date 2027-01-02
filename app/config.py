@@ -96,17 +96,40 @@ class Settings:
     vector_score_threshold: float | None = None
     bm25_score_threshold: float = 0.0
     qdrant_candidate_k: int = 20
-    # rerank (v1.4 P1-1): cross-encoder精排，auto=有 Key 走 DashScope gte-rerank，否则关闭
-    rerank_provider: str = "auto"  # auto | none | dashscope
+    # rerank (v1.4/v1.5): auto = DashScope -> TEI -> local ONNX -> RRF 的降级链
+    rerank_provider: str = "auto"  # auto | none | dashscope | tei | local
     rerank_model: str = "gte-rerank-v2"
     rerank_api_key: str = ""
     rerank_base_url: str = "https://dashscope.aliyuncs.com"
     rerank_candidate_k: int = 20
     rerank_timeout: float = 10.0
+    # local ONNX cross-encoder（可选依赖 onnxruntime + tokenizers；模型 544MB INT8）
+    rerank_tei_url: str = ""
+    rerank_local_model_path: Path | None = None
+    rerank_local_max_docs: int = 10
+    # telemetry adapters (v1.5, HolmesGPT-style read-only data-source layer)
+    telemetry_provider: str = "fixture"  # fixture | prometheus
+    prometheus_url: str = ""
+    loki_url: str = ""
+    telemetry_token: str = ""
+    telemetry_timeout: float = 8.0
+    prometheus_service_label: str = "service"
+    loki_service_label: str = "service"
+    # alertmanager webhook (P1-4): empty secret = endpoint disabled
+    alert_webhook_secret: str = ""
+    # parent-child retrieval（v1.5 P1-2，参考 LangChain ParentDocumentRetriever 的 small-to-big）
+    parent_retrieval: bool = True
+    parent_chunk_size: int = 1400
+    parent_overlap: int = 100
+    context_max_chars: int = 12000
+    # spotlighting (v1.5): delimit + datamark untrusted retrieved/tool content (P1-3)
+    spotlighting: bool = True
     # tracing (v1.4 P1-5): OTel spans with gen_ai.* semantic conventions (default off)
     otel_enabled: bool = False
-    otel_exporter: str = "none"  # none | console
+    otel_exporter: str = "none"  # none | console | otlp
     otel_service_name: str = "contract-review-agent"
+    otel_endpoint: str = ""      # e.g. https://langfuse.example.com/api/public/otel
+    otel_headers: str = ""       # "Authorization=Bearer sk-lf-...,langfuse-project-id=..."
     # agent / workflow
     agent_max_steps: int = 6
     agent_max_tool_calls: int = 8
@@ -215,10 +238,30 @@ class Settings:
             or "https://dashscope.aliyuncs.com",
             rerank_candidate_k=max(5, _env_int("APP_RERANK_CANDIDATE_K", 20)),
             rerank_timeout=max(2.0, _env_float("APP_RERANK_TIMEOUT", 10.0)),
+            rerank_tei_url=os.getenv("APP_RERANK_TEI_URL", "").strip().rstrip("/"),
+            rerank_local_model_path=Path(os.getenv("APP_RERANK_LOCAL_MODEL_PATH"))
+            if os.getenv("APP_RERANK_LOCAL_MODEL_PATH", "").strip()
+            else (APP_DIR / "data" / "models" / "bge-reranker-v2-m3-int8.onnx"),
+            rerank_local_max_docs=max(3, _env_int("APP_RERANK_LOCAL_MAX_DOCS", 10)),
+            telemetry_provider=os.getenv("APP_TELEMETRY_PROVIDER", "fixture").strip().lower() or "fixture",
+            prometheus_url=os.getenv("APP_PROMETHEUS_URL", "").strip().rstrip("/"),
+            loki_url=os.getenv("APP_LOKI_URL", "").strip().rstrip("/"),
+            telemetry_token=os.getenv("APP_TELEMETRY_TOKEN", ""),
+            telemetry_timeout=max(2.0, _env_float("APP_TELEMETRY_TIMEOUT", 8.0)),
+            prometheus_service_label=os.getenv("APP_PROMETHEUS_SERVICE_LABEL", "service").strip() or "service",
+            loki_service_label=os.getenv("APP_LOKI_SERVICE_LABEL", "service").strip() or "service",
+            alert_webhook_secret=os.getenv("APP_ALERT_WEBHOOK_SECRET", ""),
+            parent_retrieval=_env_bool("APP_PARENT_RETRIEVAL", True),
+            parent_chunk_size=max(600, _env_int("APP_PARENT_CHUNK_SIZE", 1400)),
+            parent_overlap=max(0, _env_int("APP_PARENT_OVERLAP", 100)),
+            context_max_chars=max(3000, _env_int("APP_CONTEXT_MAX_CHARS", 12000)),
+            spotlighting=_env_bool("APP_SPOTLIGHTING", True),
             otel_enabled=_env_bool("APP_OTEL_ENABLED", False),
             otel_exporter=os.getenv("APP_OTEL_EXPORTER", "none").strip().lower() or "none",
             otel_service_name=os.getenv("APP_OTEL_SERVICE_NAME", "contract-review-agent").strip()
             or "contract-review-agent",
+            otel_endpoint=os.getenv("APP_OTEL_ENDPOINT", "").strip().rstrip("/"),
+            otel_headers=os.getenv("APP_OTEL_HEADERS", "").strip(),
             agent_max_steps=max(1, min(12, _env_int("APP_AGENT_MAX_STEPS", 6))),
             agent_max_tool_calls=max(1, min(20, _env_int("APP_AGENT_MAX_TOOL_CALLS", 8))),
             pending_ttl_seconds=max(30, _env_int("APP_PENDING_TTL_SECONDS", 600)),

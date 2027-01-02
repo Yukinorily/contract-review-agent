@@ -23,6 +23,38 @@ _TRACER: Any | None = None
 _PROVIDER_READY = False
 
 
+def _parse_headers(raw: str) -> dict[str, str]:
+    """Parse ``APP_OTEL_HEADERS`` in "k=v,k2=v2" form (values may contain '=')."""
+    headers: dict[str, str] = {}
+    for part in (raw or "").split(","):
+        if "=" not in part:
+            continue
+        key, value = part.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if key:
+            headers[key] = value
+    return headers
+
+
+def _build_exporter(settings: Settings):
+    """Build the configured span exporter (console / otlp_http); None = drop spans."""
+    if settings.otel_exporter == "console":
+        from opentelemetry.sdk.trace.export import ConsoleSpanExporter
+
+        return ConsoleSpanExporter()
+    if settings.otel_exporter == "otlp":
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+
+        if not settings.otel_endpoint:
+            raise ValueError("APP_OTEL_EXPORTER=otlp 需要 APP_OTEL_ENDPOINT")
+        return OTLPSpanExporter(
+            endpoint=f"{settings.otel_endpoint}/v1/traces",
+            headers=_parse_headers(settings.otel_headers),
+        )
+    return None
+
+
 def _get_tracer(settings: Settings) -> Any | None:
     """Lazily build the OTel tracer; returns None when disabled or SDK missing."""
     global _TRACER, _PROVIDER_READY
@@ -35,12 +67,12 @@ def _get_tracer(settings: Settings) -> Any | None:
         from opentelemetry import trace
         from opentelemetry.sdk.resources import Resource
         from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
         provider = TracerProvider(resource=Resource.create({"service.name": settings.otel_service_name}))
-        if settings.otel_exporter == "console":
-            from opentelemetry.sdk.trace.export import BatchSpanProcessor, ConsoleSpanExporter
-
-            provider.add_span_processor(BatchSpanProcessor(ConsoleSpanExporter()))
+        exporter = _build_exporter(settings)
+        if exporter is not None:
+            provider.add_span_processor(BatchSpanProcessor(exporter))
         trace.set_tracer_provider(provider)
         _TRACER = trace.get_tracer("contract-review-agent")
     except Exception:  # noqa: BLE001 - tracing must never break the app
@@ -78,6 +110,7 @@ def health_info(settings: Settings) -> dict:
     return {
         "enabled": settings.otel_enabled,
         "exporter": settings.otel_exporter if settings.otel_enabled else "none",
+        "endpoint_configured": bool(settings.otel_endpoint),
         "service_name": settings.otel_service_name,
         "semantic_conventions": ["gen_ai.system", "gen_ai.request.model", "gen_ai.usage.*", "app.*"],
         "pii_scrubbed": True,

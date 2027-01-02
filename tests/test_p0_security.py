@@ -61,7 +61,7 @@ def test_defaults_disable_demo_users_and_bootstrap_admin(tmp_path):
     failed = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
     assert failed.status_code == 401
     health = client.get("/api/health").json()
-    assert health["version"] == "1.4.0"
+    assert health["version"] == "1.5.0"
     assert health["governance"]["demo_users"] == []
     assert health["governance"]["seed_demo_users"] is False
     assert "contract.review" in health["jobs"]["kinds"] and "workflow.execute" in health["jobs"]["kinds"]

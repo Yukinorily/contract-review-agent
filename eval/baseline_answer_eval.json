@@ -1,0 +1,93 @@
+{
+  "judge_model": "qwen-plus",
+  "sample": 8,
+  "averages": {
+    "faithfulness": 1.0,
+    "citation_support": 1.0,
+    "answer_relevance": 1.0,
+    "refusal_correctness": 1.0
+  },
+  "cases": [
+    {
+      "question": "How should AI-generated content be handled before external publication?",
+      "kind": "answerable",
+      "mode": "llm",
+      "faithfulness": 1.0,
+      "citation_support": 1.0,
+      "answer_relevance": 1.0,
+      "refusal_correctness": 1.0,
+      "reason": "ok"
+    },
+    {
+      "question": "常规生产变更窗口是每周哪几天？什么时段？",
+      "kind": "answerable",
+      "mode": "llm",
+      "faithfulness": 1.0,
+      "citation_support": 1.0,
+      "answer_relevance": 1.0,
+      "refusal_correctness": 1.0,
+      "reason": "ok"
+    },
+    {
+      "question": "客户数据跨境传输前需要完成什么手续？",
+      "kind": "answerable",
+      "mode": "llm",
+      "faithfulness": 1.0,
+      "citation_support": 1.0,
+      "answer_relevance": 1.0,
+      "refusal_correctness": 1.0,
+      "reason": "ok"
+    },
+    {
+      "question": "What should teams record for customer-facing AI outputs?",
+      "kind": "answerable",
+      "mode": "llm",
+      "faithfulness": 1.0,
+      "citation_support": 1.0,
+      "answer_relevance": 1.0,
+      "refusal_correctness": 1.0,
+      "reason": "ok"
+    },
+    {
+      "question": "AI Usage Guidelines 要求 customer-facing 输出由谁 review？需要记录 model name 与 prompt version 吗？",
+      "kind": "answerable",
+      "mode": "llm",
+      "faithfulness": 1.0,
+      "citation_support": 1.0,
+      "answer_relevance": 1.0,
+      "refusal_correctness": 1.0,
+      "reason": "ok"
+    },
+    {
+      "question": "年假最小使用单位是多少？可以分几次休吗？",
+      "kind": "answerable",
+      "mode": "llm",
+      "faithfulness": 1.0,
+      "citation_support": 1.0,
+      "answer_relevance": 1.0,
+      "refusal_correctness": 1.0,
+      "reason": "ok"
+    },
+    {
+      "question": "通勤班车有哪几路？",
+      "kind": "refusal",
+      "mode": "no_answer",
+      "faithfulness": 1.0,
+      "citation_support": 1.0,
+      "answer_relevance": 1.0,
+      "refusal_correctness": 1.0,
+      "reason": "declined"
+    },
+    {
+      "question": "生日福利有哪些？",
+      "kind": "refusal",
+      "mode": "no_answer",
+      "faithfulness": 1.0,
+      "citation_support": 1.0,
+      "answer_relevance": 1.0,
+      "refusal_correctness": 1.0,
+      "reason": "declined"
+    }
+  ],
+  "generated_at": "2027-01-02T19:37:26+0800"
+}

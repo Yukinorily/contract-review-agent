@@ -166,5 +166,93 @@
     "expected_source": null,
     "kind": "refusal",
     "note": "语料中不存在办公用品内容"
+  },
+  {
+    "question": "入职满两年有多少天带薪年假？",
+    "expected_source": "员工年假与请假制度.md"
+  },
+  {
+    "question": "年假最多可以结转到什么时候？过期会怎样？",
+    "expected_source": "员工年假与请假制度.md"
+  },
+  {
+    "question": "年假最小使用单位是多少？可以分几次休吗？",
+    "expected_source": "员工年假与请假制度.md"
+  },
+  {
+    "question": "请病假需要提供什么证明？超过几天要补交？",
+    "expected_source": "员工年假与请假制度.md"
+  },
+  {
+    "question": "忘记打卡算请假吗？应该走什么流程？",
+    "expected_source": "员工年假与请假制度.md"
+  },
+  {
+    "question": "常规生产变更窗口是每周哪几天？什么时段？",
+    "expected_source": "生产变更与故障响应规范.md"
+  },
+  {
+    "question": "紧急变更可以随时发起吗？需要谁审批？",
+    "expected_source": "生产变更与故障响应规范.md"
+  },
+  {
+    "question": "变更单缺少回滚方案会被怎么处理？",
+    "expected_source": "生产变更与故障响应规范.md"
+  },
+  {
+    "question": "发布灰度是先放量多少？观察多久再扩大？",
+    "expected_source": "生产变更与故障响应规范.md"
+  },
+  {
+    "question": "P1 故障需要多长时间内给出对外口径？",
+    "expected_source": "生产变更与故障响应规范.md"
+  },
+  {
+    "question": "故障复盘要在恢复后几天内完成？要输出什么？",
+    "expected_source": "生产变更与故障响应规范.md"
+  },
+  {
+    "question": "VPN 连不上时第一步应该检查什么？",
+    "expected_source": "研发环境VPN与权限申请指南.md"
+  },
+  {
+    "question": "VPN 连续登录失败几次会锁定账号？锁多久？",
+    "expected_source": "研发环境VPN与权限申请指南.md"
+  },
+  {
+    "question": "代码仓库写权限由谁审批？审批时限多久？",
+    "expected_source": "研发环境VPN与权限申请指南.md"
+  },
+  {
+    "question": "生产环境权限的有效期最长是多少天？到期怎么办？",
+    "expected_source": "研发环境VPN与权限申请指南.md"
+  },
+  {
+    "question": "发现疑似数据泄露应该怎么上报？多长时间内登记？",
+    "expected_source": "研发环境VPN与权限申请指南.md"
+  },
+  {
+    "question": "客户业务数据在服务终止后保留多久？之后怎么处理？",
+    "expected_source": "客户数据保留与合规政策.md"
+  },
+  {
+    "question": "访问日志和财务凭证分别保留多久？",
+    "expected_source": "客户数据保留与合规政策.md"
+  },
+  {
+    "question": "客户提交删除请求后多久完成删除？由谁确认？",
+    "expected_source": "客户数据保留与合规政策.md"
+  },
+  {
+    "question": "客户数据跨境传输前需要完成什么手续？",
+    "expected_source": "客户数据保留与合规政策.md"
+  },
+  {
+    "question": "按内部 AI 使用规范，哪些 AI 工具才能处理工作内容？",
+    "expected_source": "ai-usage-guidelines.md"
+  },
+  {
+    "question": "AI Usage Guidelines 要求 customer-facing 输出由谁 review？需要记录 model name 与 prompt version 吗？",
+    "expected_source": "ai-usage-guidelines.md"
   }
 ]

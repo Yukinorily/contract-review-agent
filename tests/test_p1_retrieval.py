@@ -59,10 +59,11 @@ def test_provider_resolution_and_none_passthrough(tmp_path):
     assert rerank_service.build_reranker(settings).enabled is False
     # from_env defaults APP_RERANK_API_KEY to the LLM key; direct construction is literal.
     settings = make_settings(tmp_path, rerank_provider="auto", rerank_api_key="sk-test")
-    assert rerank_service.build_reranker(settings).name == "dashscope"
+    resolved = rerank_service.build_reranker(settings)
+    assert resolved.primary_backend == "dashscope"
     settings = make_settings(tmp_path, rerank_provider="none", rerank_api_key="sk-test")
     provider = rerank_service.build_reranker(settings)
-    assert provider.enabled is False
+    assert provider.enabled is False and provider.backends == []
     assert provider.rerank("q", ["a", "b"], top_n=2) is None
 
 

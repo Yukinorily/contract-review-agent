@@ -1,30 +1,231 @@
+# Production deployment for the knowledge-base / contract-review / incident
+# copilot / workflow platform (v1.5).
+#
+#   docker compose up -d --build            # api + worker + qdrant
+#   docker compose --profile observability up -d   # + self-hosted Langfuse v3
+#
+# Layout (12-factor, all state in named volumes):
+#   api    FastAPI app (uvicorn, :8000)
+#   worker standalone durable job-queue worker (`python -m app.jobs`) — runs
+#          contract reviews / workflow executions; shares the same SQLite DB
+#          volume so api + worker claim jobs via BEGIN IMMEDIATE leases.
+#   qdrant Qdrant server (the app also supports the embedded local mode; in
+#          compose we use the server for real deployments).
+#   observability profile: Langfuse v3 (web + worker + postgres + clickhouse +
+#          minio + redis), OTLP endpoint /api/public/otel. Config mirrors the
+#          official compose (github.com/langfuse/langfuse — check the repo for
+#          current image tags before going live).
+
+x-app-env: &app-env
+  APP_DB_PATH: /data/app.db
+  APP_AUTH_REQUIRED: ${APP_AUTH_REQUIRED:-1}
+  APP_SEED_DEMO_USERS: ${APP_SEED_DEMO_USERS:-0}
+  # admin bootstrap (no demo accounts in production)
+  APP_ADMIN_USERNAME: ${APP_ADMIN_USERNAME:-}
+  APP_ADMIN_PASSWORD: ${APP_ADMIN_PASSWORD:-}
+  # model access
+  APP_LLM_BASE_URL: ${APP_LLM_BASE_URL:-https://api.openai.com/v1}
+  APP_LLM_API_KEY: ${APP_LLM_API_KEY:-}
+  APP_LLM_MODEL: ${APP_LLM_MODEL:-gpt-4o-mini}
+  APP_EMBEDDING_PROVIDER: ${APP_EMBEDDING_PROVIDER:-auto}
+  APP_EMBEDDING_BASE_URL: ${APP_EMBEDDING_BASE_URL:-https://api.openai.com/v1}
+  APP_EMBEDDING_API_KEY: ${APP_EMBEDDING_API_KEY:-}
+  APP_EMBEDDING_MODEL: ${APP_EMBEDDING_MODEL:-text-embedding-3-small}
+  # rerank (auto = dashscope -> tei -> local -> RRF)
+  APP_RERANK_PROVIDER: ${APP_RERANK_PROVIDER:-auto}
+  APP_RERANK_API_KEY: ${APP_RERANK_API_KEY:-}
+  APP_RERANK_TEI_URL: ${APP_RERANK_TEI_URL:-}
+  # security baseline
+  APP_COOKIE_SECURE: ${APP_COOKIE_SECURE:-1}
+  APP_LOGIN_MAX_FAILURES: ${APP_LOGIN_MAX_FAILURES:-5}
+  APP_LOGIN_LOCKOUT_SECONDS: ${APP_LOGIN_LOCKOUT_SECONDS:-900}
+  APP_AUDIT_RETENTION_DAYS: ${APP_AUDIT_RETENTION_DAYS:-180}
+  # durable queue worker tuning
+  APP_JOB_LEASE_SECONDS: ${APP_JOB_LEASE_SECONDS:-60}
+  # optional tracing (App -> Langfuse via OTLP/HTTP)
+  APP_OTEL_ENABLED: ${APP_OTEL_ENABLED:-0}
+  APP_OTEL_EXPORTER: ${APP_OTEL_EXPORTER:-none}
+  APP_OTEL_ENDPOINT: ${APP_OTEL_ENDPOINT:-}
+  APP_OTEL_HEADERS: ${APP_OTEL_HEADERS:-}
+
 services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    restart: unless-stopped
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':< /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
   api:
     build: .
     restart: unless-stopped
     ports:
       - "8000:8000"
     environment:
-      APP_DB_PATH: /data/app.db
-      APP_QDRANT_PATH: /data/qdrant
-      APP_AUTH_REQUIRED: ${APP_AUTH_REQUIRED:-1}
-      APP_SEED_DEMO_USERS: ${APP_SEED_DEMO_USERS:-1}
-      APP_LLM_BASE_URL: ${APP_LLM_BASE_URL:-https://api.openai.com/v1}
-      APP_LLM_API_KEY: ${APP_LLM_API_KEY:-}
-      APP_LLM_MODEL: ${APP_LLM_MODEL:-gpt-4o-mini}
-      APP_EMBEDDING_PROVIDER: ${APP_EMBEDDING_PROVIDER:-auto}
-      APP_EMBEDDING_BASE_URL: ${APP_EMBEDDING_BASE_URL:-https://api.openai.com/v1}
-      APP_EMBEDDING_API_KEY: ${APP_EMBEDDING_API_KEY:-}
-      APP_EMBEDDING_MODEL: ${APP_EMBEDDING_MODEL:-text-embedding-3-small}
+      <<: *app-env
+      APP_QDRANT_URL: http://qdrant:6333
     volumes:
       - app_data:/data
     command: sh -c "python scripts/seed_samples.py && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    depends_on:
+      qdrant:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 15s
+      start_period: 20s
+
+  worker:
+    build: .
+    restart: unless-stopped
+    environment:
+      <<: *app-env
+      APP_QDRANT_URL: http://qdrant:6333
+    volumes:
+      - app_data:/data
+    command: python -m app.jobs
+    depends_on:
+      qdrant:
+        condition: service_healthy
+
+  # ------------------------------------------------------------- observability
+  langfuse-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    profiles: ["observability"]
+    environment:
+      POSTGRES_USER: ${LANGFUSE_DB_USER:-langfuse}
+      POSTGRES_PASSWORD: ${LANGFUSE_DB_PASSWORD:-changeme_db}
+      POSTGRES_DB: ${LANGFUSE_DB_NAME:-langfuse}
+    volumes:
+      - langfuse_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${LANGFUSE_DB_USER:-langfuse}"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  langfuse-clickhouse:
+    image: clickhouse/clickhouse-server:24-alpine
+    restart: unless-stopped
+    profiles: ["observability"]
+    environment:
+      CLICKHOUSE_USER: ${LANGFUSE_CH_USER:-clickhouse}
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CH_PASSWORD:-changeme_ch}
+    volumes:
+      - langfuse_ch:/var/lib/clickhouse
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  langfuse-minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    profiles: ["observability"]
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${LANGFUSE_S3_USER:-minio}
+      MINIO_ROOT_PASSWORD: ${LANGFUSE_S3_PASSWORD:-changeme_s3}
+    volumes:
+      - langfuse_s3:/data
+
+  langfuse-redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    profiles: ["observability"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  langfuse-web:
+    image: langfuse/langfuse:3
+    restart: unless-stopped
+    profiles: ["observability"]
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgresql://${LANGFUSE_DB_USER:-langfuse}:${LANGFUSE_DB_PASSWORD:-changeme_db}@langfuse-db:5432/${LANGFUSE_DB_NAME:-langfuse}
+      NEXTAUTH_URL: ${LANGFUSE_NEXTAUTH_URL:-http://localhost:3000}
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-please-change-me-32chars-minimum}
+      SALT: ${LANGFUSE_SALT:-please-change-me-32chars-minimum}
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-}
+      CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+      CLICKHOUSE_USER: ${LANGFUSE_CH_USER:-clickhouse}
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CH_PASSWORD:-changeme_ch}
+      CLICKHOUSE_MIGRATION_URL: clickhouse://${LANGFUSE_CH_USER:-clickhouse}:${LANGFUSE_CH_PASSWORD:-changeme_ch}@langfuse-clickhouse:9000
+      REDIS_URL: redis://langfuse-redis:6379
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: ${LANGFUSE_S3_BUCKET:-langfuse}
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: ${LANGFUSE_S3_REGION:-us-east-1}
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${LANGFUSE_S3_USER:-minio}
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_S3_PASSWORD:-changeme_s3}
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: ${LANGFUSE_S3_BUCKET:-langfuse}
+      LANGFUSE_S3_MEDIA_UPLOAD_REGION: ${LANGFUSE_S3_REGION:-us-east-1}
+      LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: ${LANGFUSE_S3_USER:-minio}
+      LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_S3_PASSWORD:-changeme_s3}
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+      LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+    depends_on:
+      langfuse-db:
+        condition: service_healthy
+      langfuse-clickhouse:
+        condition: service_healthy
+      langfuse-redis:
+        condition: service_healthy
+
+  langfuse-worker:
+    image: langfuse/langfuse-worker:3
+    restart: unless-stopped
+    profiles: ["observability"]
+    environment:
+      DATABASE_URL: postgresql://${LANGFUSE_DB_USER:-langfuse}:${LANGFUSE_DB_PASSWORD:-changeme_db}@langfuse-db:5432/${LANGFUSE_DB_NAME:-langfuse}
+      NEXTAUTH_URL: ${LANGFUSE_NEXTAUTH_URL:-http://localhost:3000}
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:-please-change-me-32chars-minimum}
+      SALT: ${LANGFUSE_SALT:-please-change-me-32chars-minimum}
+      ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:-}
+      CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+      CLICKHOUSE_USER: ${LANGFUSE_CH_USER:-clickhouse}
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CH_PASSWORD:-changeme_ch}
+      CLICKHOUSE_MIGRATION_URL: clickhouse://${LANGFUSE_CH_USER:-clickhouse}:${LANGFUSE_CH_PASSWORD:-changeme_ch}@langfuse-clickhouse:9000
+      REDIS_URL: redis://langfuse-redis:6379
+      LANGFUSE_S3_EVENT_UPLOAD_BUCKET: ${LANGFUSE_S3_BUCKET:-langfuse}
+      LANGFUSE_S3_EVENT_UPLOAD_REGION: ${LANGFUSE_S3_REGION:-us-east-1}
+      LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: ${LANGFUSE_S3_USER:-minio}
+      LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_S3_PASSWORD:-changeme_s3}
+      LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+      LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+      LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: ${LANGFUSE_S3_BUCKET:-langfuse}
+      LANGFUSE_S3_MEDIA_UPLOAD_REGION: ${LANGFUSE_S3_REGION:-us-east-1}
+      LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: ${LANGFUSE_S3_USER:-minio}
+      LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_S3_PASSWORD:-changeme_s3}
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+      LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+    depends_on:
+      langfuse-db:
+        condition: service_healthy
+      langfuse-clickhouse:
+        condition: service_healthy
+      langfuse-redis:
+        condition: service_healthy
 
 volumes:
   app_data:
+  qdrant_data:
+  langfuse_pg:
+  langfuse_ch:
+  langfuse_s3:

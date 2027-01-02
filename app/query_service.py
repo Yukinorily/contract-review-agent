@@ -152,6 +152,17 @@ def _retrieve(
     elif rerank_provider.enabled:
         rerank_meta["candidates"] = 0
 
+    # v1.5 small-to-big: attach the parent chunk content for generation while the
+    # citation keeps pointing at the precise child chunk.
+    if settings.parent_retrieval and hits:
+        parent_ids = [int(hit.get("parent_id") or 0) for hit in hits]
+        parents = store.fetch_chunk_parents(settings.db_path, parent_ids)
+        for hit in hits:
+            parent = parents.get(int(hit.get("parent_id") or 0))
+            if parent:
+                hit["parent_content"] = parent["content"]
+                hit["parent_chars"] = int(parent.get("char_count") or 0)
+
     return {
         **base,
         "status": "ok" if hits else "no_answer",

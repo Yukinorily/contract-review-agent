@@ -148,7 +148,7 @@ jobs:
           with open("/tmp/health.json", encoding="utf-8") as handle:
               health = json.load(handle)
           assert health["status"] == "ok", health
-          assert health["version"] == "1.4.0", health["version"]
+          assert health["version"] == "1.5.0", health["version"]
           assert health["contract_review"]["enabled"] is True
           assert health["contract_review"]["pii_redaction"] is True
           assert health["incident_copilot"]["enabled"] is True
