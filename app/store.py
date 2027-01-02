@@ -7,6 +7,8 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from . import redact_logs
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS documents (
     id TEXT PRIMARY KEY,
@@ -103,6 +105,9 @@ CREATE TABLE IF NOT EXISTS users (
     department TEXT NOT NULL DEFAULT 'general',
     clearance TEXT NOT NULL DEFAULT 'internal',
     active INTEGER NOT NULL DEFAULT 1,
+    failed_attempts INTEGER NOT NULL DEFAULT 0,
+    locked_until TEXT,
+    password_changed_at TEXT,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sessions (
@@ -297,6 +302,36 @@ CREATE TABLE IF NOT EXISTS workflow_events (
     payload_json TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_workflow_events_run ON workflow_events(run_id);
+CREATE TABLE IF NOT EXISTS workflow_effects (
+    key TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    result_json TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_effects_run ON workflow_effects(run_id);
+CREATE TABLE IF NOT EXISTS jobs (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    run_after TEXT NOT NULL,
+    lease_until TEXT,
+    lease_owner TEXT,
+    idempotency_key TEXT,
+    result_json TEXT,
+    last_error TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, run_after);
+CREATE INDEX IF NOT EXISTS idx_jobs_kind ON jobs(kind, status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_idem ON jobs(idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
 """
 
 
@@ -339,6 +374,10 @@ def init_db(db_path: Path) -> None:
         _ensure_column(connection, "contract_findings", "replacement_text", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(connection, "contract_findings", "negotiation_tier", "TEXT NOT NULL DEFAULT 'tradeable'")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_contract_reviews_cache ON contract_reviews(cache_key)")
+        # v1.3 P0-4 account baseline migrations
+        _ensure_column(connection, "users", "failed_attempts", "INTEGER NOT NULL DEFAULT 0")
+        _ensure_column(connection, "users", "locked_until", "TEXT")
+        _ensure_column(connection, "users", "password_changed_at", "TEXT")
 
 
 def get_meta(db_path: Path, key: str) -> str | None:
@@ -686,7 +725,7 @@ def _audit_in_connection(
             _iso(_now()),
             (actor or "demo-user")[:60],
             action,
-            json.dumps(payload or {}, ensure_ascii=False),
+            json.dumps(redact_logs.scrub_value(payload or {}), ensure_ascii=False),
             outcome,
         ),
     )
@@ -920,7 +959,7 @@ def insert_query_log(db_path: Path, entry: dict) -> str:
         "kind": entry.get("kind") or "rag",
         "actor": (entry.get("actor") or "demo-user")[:60],
         "prompt_version": entry.get("prompt_version"),
-        "question": str(entry.get("question") or "")[:500],
+        "question": redact_logs.scrub_text(str(entry.get("question") or ""))[:500],
         "mode": entry.get("mode"),
         "status": entry.get("status"),
         "model": entry.get("model"),
@@ -935,10 +974,10 @@ def insert_query_log(db_path: Path, entry: dict) -> str:
         "steps": int(entry.get("steps") or 0),
         "tool_calls": int(entry.get("tool_calls") or 0),
         "citations_count": int(entry.get("citations_count") or 0),
-        "warning": (str(entry["warning"])[:500] if entry.get("warning") else None),
+        "warning": (redact_logs.scrub_text(str(entry["warning"]))[:500] if entry.get("warning") else None),
         "feedback": None,
         "feedback_comment": None,
-        "meta_json": json.dumps(entry.get("meta") or {}, ensure_ascii=False),
+        "meta_json": json.dumps(redact_logs.scrub_value(entry.get("meta") or {}), ensure_ascii=False),
     }
     placeholders = ", ".join("?" for _ in _QLOG_COLUMNS)
     with connect(db_path) as connection:
@@ -1908,3 +1947,458 @@ def list_workflow_events(db_path: Path, run_id: str, limit: int = 200) -> list[d
             item["payload"] = {}
         events.append(item)
     return events
+
+
+# ---------------------------------------------------------------------------
+# v1.3 P0-1: durable background job queue (SQLite, claim via BEGIN IMMEDIATE)
+# ---------------------------------------------------------------------------
+
+_JOB_COLUMNS = (
+    "kind", "payload_json", "status", "attempts", "max_attempts", "run_after",
+    "lease_until", "lease_owner", "idempotency_key", "result_json", "last_error",
+    "created_at", "updated_at", "finished_at",
+)
+
+
+def _decode_job(row: sqlite3.Row) -> dict:
+    item = dict(row)
+    for column, target, fallback in (
+        ("payload_json", "payload", {}),
+        ("result_json", "result", None),
+    ):
+        raw = item.pop(column, None)
+        try:
+            item[target] = json.loads(raw) if raw else fallback
+        except (TypeError, ValueError):
+            item[target] = fallback
+    return item
+
+
+def enqueue_job(
+    db_path: Path,
+    kind: str,
+    payload: dict | None = None,
+    *,
+    max_attempts: int = 3,
+    run_after: str | None = None,
+    idempotency_key: str | None = None,
+    job_id: str | None = None,
+    now_iso: str | None = None,
+) -> dict:
+    """Insert a job; an existing ``idempotency_key`` returns the original job."""
+    kind = str(kind or "").strip()
+    if not kind:
+        raise ValueError("job kind 不能为空")
+    now = now_iso or _iso(_now())
+    key = (idempotency_key or "").strip() or None
+    if key:
+        existing = get_job_by_idempotency(db_path, key)
+        if existing:
+            return existing
+    job_id = job_id or ("job_" + uuid.uuid4().hex[:12])
+    with connect(db_path) as connection:
+        connection.execute(
+            "INSERT OR IGNORE INTO jobs (id, kind, payload_json, status, attempts, max_attempts, "
+            "run_after, idempotency_key, created_at, updated_at) VALUES (?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?)",
+            (
+                job_id,
+                kind,
+                json.dumps(payload or {}, ensure_ascii=False, default=str),
+                max(1, int(max_attempts)),
+                run_after or now,
+                key,
+                now,
+                now,
+            ),
+        )
+    if key:
+        return get_job_by_idempotency(db_path, key) or get_job(db_path, job_id) or {}
+    return get_job(db_path, job_id) or {}
+
+
+def get_job(db_path: Path, job_id: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute("SELECT * FROM jobs WHERE id = ?", (str(job_id or ""),)).fetchone()
+    return _decode_job(row) if row else None
+
+
+def get_job_by_idempotency(db_path: Path, key: str) -> dict | None:
+    if not key:
+        return None
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM jobs WHERE idempotency_key = ?", (str(key),)
+        ).fetchone()
+    return _decode_job(row) if row else None
+
+
+def list_jobs(
+    db_path: Path,
+    *,
+    status: str | None = None,
+    kind: str | None = None,
+    limit: int = 50,
+) -> list[dict]:
+    clauses: list[str] = []
+    params: list = []
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    if kind:
+        clauses.append("kind = ?")
+        params.append(kind)
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    params.append(max(1, min(int(limit or 50), 500)))
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            f"SELECT * FROM jobs {where}ORDER BY created_at DESC, id DESC LIMIT ?", params
+        ).fetchall()
+    return [_decode_job(row) for row in rows]
+
+
+def count_jobs(db_path: Path, *, status: str | None = None, kind: str | None = None) -> dict:
+    clauses: list[str] = []
+    params: list = []
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    if kind:
+        clauses.append("kind = ?")
+        params.append(kind)
+    where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            f"SELECT status, COUNT(*) AS n FROM jobs {where}GROUP BY status", params
+        ).fetchall()
+    counts = {row["status"]: int(row["n"]) for row in rows}
+    counts["total"] = sum(counts.values())
+    return counts
+
+
+def has_pending_jobs(db_path: Path) -> bool:
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT 1 FROM jobs WHERE status IN ('queued', 'running') LIMIT 1"
+        ).fetchone()
+    return row is not None
+
+
+def claim_job(
+    db_path: Path,
+    worker_id: str,
+    *,
+    lease_seconds: int = 60,
+    kinds: list[str] | None = None,
+    now_iso: str | None = None,
+) -> dict | None:
+    """Atomically claim one runnable job (queued & due, or lease expired).
+
+    Uses ``BEGIN IMMEDIATE`` so only one worker wins a given row even when
+    several worker processes/threads poll the same SQLite database.
+    """
+    import time as _time
+
+    now_dt = _now()
+    now = now_iso or _iso(now_dt)
+    lease_until = _iso(
+        datetime.fromisoformat(now.replace("Z", "+00:00")) + timedelta(seconds=max(1, int(lease_seconds)))
+    ) if now_iso else _iso(now_dt + timedelta(seconds=max(1, int(lease_seconds))))
+    kind_clause = ""
+    kind_params: list = []
+    if kinds:
+        kind_clause = f" AND kind IN ({', '.join('?' for _ in kinds)})"
+        kind_params = list(kinds)
+    last_error: Exception | None = None
+    for attempt in range(8):
+        connection = None
+        try:
+            connection = sqlite3.connect(str(db_path), timeout=15, isolation_level=None)
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA busy_timeout = 15000")
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT * FROM jobs WHERE ("
+                " (status = 'queued' AND run_after <= ?)"
+                " OR (status = 'running' AND (lease_until IS NULL OR lease_until < ?))"
+                f"){kind_clause} ORDER BY run_after ASC, created_at ASC LIMIT 1",
+                [now, now, *kind_params],
+            ).fetchone()
+            if row is None:
+                connection.execute("COMMIT")
+                return None
+            connection.execute(
+                "UPDATE jobs SET status = 'running', attempts = attempts + 1, lease_owner = ?, "
+                "lease_until = ?, updated_at = ? WHERE id = ?",
+                (worker_id, lease_until, now, row["id"]),
+            )
+            connection.execute("COMMIT")
+            job = _decode_job(row)
+            job.update(
+                {
+                    "status": "running",
+                    "attempts": int(row["attempts"]) + 1,
+                    "lease_owner": worker_id,
+                    "lease_until": lease_until,
+                }
+            )
+            return job
+        except sqlite3.OperationalError as exc:
+            last_error = exc
+            if connection is not None:
+                try:
+                    connection.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+            if "locked" in str(exc).lower() or "busy" in str(exc).lower():
+                _time.sleep(0.05 * (attempt + 1))
+                continue
+            raise
+        finally:
+            if connection is not None:
+                connection.close()
+    if last_error is not None:
+        raise last_error
+    return None
+
+
+def heartbeat_job(db_path: Path, job_id: str, worker_id: str, *, lease_seconds: int = 60) -> bool:
+    now_dt = _now()
+    lease_until = _iso(now_dt + timedelta(seconds=max(1, int(lease_seconds))))
+    with connect(db_path) as connection:
+        cursor = connection.execute(
+            "UPDATE jobs SET lease_until = ?, updated_at = ? "
+            "WHERE id = ? AND status = 'running' AND lease_owner = ?",
+            (lease_until, _iso(now_dt), str(job_id), str(worker_id)),
+        )
+        return cursor.rowcount > 0
+
+
+def complete_job(db_path: Path, job_id: str, worker_id: str, result: dict | None = None) -> bool:
+    now = _iso(_now())
+    with connect(db_path) as connection:
+        cursor = connection.execute(
+            "UPDATE jobs SET status = 'succeeded', result_json = ?, last_error = NULL, "
+            "lease_owner = NULL, lease_until = NULL, finished_at = ?, updated_at = ? "
+            "WHERE id = ? AND status = 'running' AND lease_owner = ?",
+            (json.dumps(result or {}, ensure_ascii=False, default=str), now, now, str(job_id), str(worker_id)),
+        )
+        return cursor.rowcount > 0
+
+
+def fail_job(
+    db_path: Path,
+    job_id: str,
+    worker_id: str,
+    error: str,
+    *,
+    backoff_seconds: float = 5.0,
+) -> dict | None:
+    """Record a failed attempt: reschedule with backoff or mark failed terminally."""
+    now_dt = _now()
+    now = _iso(now_dt)
+    with connect(db_path) as connection:
+        row = connection.execute("SELECT * FROM jobs WHERE id = ?", (str(job_id),)).fetchone()
+        if row is None or row["status"] != "running" or row["lease_owner"] != worker_id:
+            return None
+        attempts = int(row["attempts"] or 0)
+        if attempts >= int(row["max_attempts"] or 1):
+            connection.execute(
+                "UPDATE jobs SET status = 'failed', last_error = ?, lease_owner = NULL, lease_until = NULL, "
+                "finished_at = ?, updated_at = ? WHERE id = ?",
+                (str(error)[:500], now, now, str(job_id)),
+            )
+        else:
+            delay = max(0.0, float(backoff_seconds)) * attempts
+            run_after = _iso(now_dt + timedelta(seconds=delay))
+            connection.execute(
+                "UPDATE jobs SET status = 'queued', last_error = ?, lease_owner = NULL, lease_until = NULL, "
+                "run_after = ?, updated_at = ? WHERE id = ?",
+                (str(error)[:500], run_after, now, str(job_id)),
+            )
+    return get_job(db_path, job_id)
+
+
+def cancel_job(db_path: Path, job_id: str) -> bool:
+    now = _iso(_now())
+    with connect(db_path) as connection:
+        cursor = connection.execute(
+            "UPDATE jobs SET status = 'cancelled', lease_owner = NULL, lease_until = NULL, "
+            "finished_at = ?, updated_at = ? WHERE id = ? AND status IN ('queued', 'running')",
+            (now, now, str(job_id)),
+        )
+        return cursor.rowcount > 0
+
+
+def recover_expired_jobs(db_path: Path, *, now_iso: str | None = None) -> int:
+    """Requeue running jobs whose lease has expired (crashed workers)."""
+    now = now_iso or _iso(_now())
+    with connect(db_path) as connection:
+        cursor = connection.execute(
+            "UPDATE jobs SET status = 'queued', lease_owner = NULL, lease_until = NULL, "
+            "run_after = ?, updated_at = ? "
+            "WHERE status = 'running' AND (lease_until IS NULL OR lease_until < ?)",
+            (now, now, now),
+        )
+        return int(cursor.rowcount or 0)
+
+
+# ---------------------------------------------------------------------------
+# v1.3 P0-2: workflow side-effect registry (durable idempotency for handlers)
+# ---------------------------------------------------------------------------
+
+def get_workflow_effect(db_path: Path, key: str) -> dict | None:
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT * FROM workflow_effects WHERE key = ?", (str(key),)
+        ).fetchone()
+    if not row:
+        return None
+    item = dict(row)
+    try:
+        item["result"] = json.loads(item.pop("result_json") or "null")
+    except (TypeError, ValueError):
+        item["result"] = None
+    return item
+
+
+def record_workflow_effect(
+    db_path: Path, key: str, run_id: str, node_id: str, kind: str, result: dict | None
+) -> dict:
+    payload = json.dumps(result if isinstance(result, dict) else {"value": result}, ensure_ascii=False, default=str)
+    with connect(db_path) as connection:
+        connection.execute(
+            "INSERT OR IGNORE INTO workflow_effects (key, run_id, node_id, kind, result_json, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (str(key), str(run_id), str(node_id), str(kind), payload, _iso(_now())),
+        )
+    return get_workflow_effect(db_path, key) or {}
+
+
+def list_workflow_effects(db_path: Path, run_id: str) -> list[dict]:
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT * FROM workflow_effects WHERE run_id = ? ORDER BY created_at ASC, key ASC",
+            (str(run_id),),
+        ).fetchall()
+    items = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["result"] = json.loads(item.pop("result_json") or "null")
+        except (TypeError, ValueError):
+            item["result"] = None
+        items.append(item)
+    return items
+
+
+# ---------------------------------------------------------------------------
+# v1.3 P0-4: account lifecycle helpers + retention pruning
+# ---------------------------------------------------------------------------
+
+def list_users(db_path: Path) -> list[dict]:
+    with connect(db_path) as connection:
+        rows = connection.execute(
+            "SELECT username, display_name, role, department, clearance, active, "
+            "failed_attempts, locked_until, password_changed_at, created_at FROM users ORDER BY username"
+        ).fetchall()
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["active"] = bool(item.get("active"))
+        items.append(item)
+    return items
+
+
+def update_user_password(db_path: Path, username: str, password_hash: str) -> None:
+    now = _iso(_now())
+    with connect(db_path) as connection:
+        connection.execute(
+            "UPDATE users SET password_hash = ?, failed_attempts = 0, locked_until = NULL, "
+            "password_changed_at = ? WHERE username = ?",
+            (password_hash, now, str(username or "").strip().lower()),
+        )
+
+
+def record_login_failure(
+    db_path: Path, username: str, *, max_failures: int, lockout_seconds: int
+) -> dict:
+    username = str(username or "").strip().lower()
+    now_dt = _now()
+    with connect(db_path) as connection:
+        row = connection.execute(
+            "SELECT failed_attempts FROM users WHERE username = ?", (username,)
+        ).fetchone()
+        if row is None:
+            return {"failed_attempts": 0, "locked_until": None}
+        failures = int(row["failed_attempts"] or 0) + 1
+        locked_until = None
+        if failures >= max(1, int(max_failures)):
+            locked_until = _iso(now_dt + timedelta(seconds=max(1, int(lockout_seconds))))
+        connection.execute(
+            "UPDATE users SET failed_attempts = ?, locked_until = COALESCE(?, locked_until) "
+            "WHERE username = ?",
+            (failures, locked_until, username),
+        )
+    return {"failed_attempts": failures, "locked_until": locked_until}
+
+
+def clear_login_failures(db_path: Path, username: str) -> None:
+    with connect(db_path) as connection:
+        connection.execute(
+            "UPDATE users SET failed_attempts = 0, locked_until = NULL WHERE username = ?",
+            (str(username or "").strip().lower(),),
+        )
+
+
+def set_user_active(db_path: Path, username: str, active: bool) -> bool:
+    with connect(db_path) as connection:
+        cursor = connection.execute(
+            "UPDATE users SET active = ? WHERE username = ?",
+            (1 if active else 0, str(username or "").strip().lower()),
+        )
+        return cursor.rowcount > 0
+
+
+def delete_user_sessions(db_path: Path, username: str, *, keep_token_hash: str | None = None) -> int:
+    with connect(db_path) as connection:
+        if keep_token_hash:
+            cursor = connection.execute(
+                "DELETE FROM sessions WHERE username = ? AND token_hash != ?",
+                (str(username or "").strip().lower(), keep_token_hash),
+            )
+        else:
+            cursor = connection.execute(
+                "DELETE FROM sessions WHERE username = ?", (str(username or "").strip().lower(),)
+            )
+        return int(cursor.rowcount or 0)
+
+
+def prune_old_records(
+    db_path: Path,
+    *,
+    audit_retention_days: int = 180,
+    query_log_retention_days: int = 90,
+    now: datetime | None = None,
+) -> dict:
+    """Delete audit/query-log rows and expired sessions older than retention."""
+    current = now or _now()
+    audit_cutoff = _iso(current - timedelta(days=max(1, int(audit_retention_days))))
+    query_cutoff = _iso(current - timedelta(days=max(1, int(query_log_retention_days))))
+    now_iso = _iso(current)
+    with connect(db_path) as connection:
+        audit_deleted = connection.execute(
+            "DELETE FROM audit_log WHERE ts < ?", (audit_cutoff,)
+        ).rowcount
+        query_deleted = connection.execute(
+            "DELETE FROM query_logs WHERE ts < ?", (query_cutoff,)
+        ).rowcount
+        session_deleted = connection.execute(
+            "DELETE FROM sessions WHERE expires_at < ?", (now_iso,)
+        ).rowcount
+    return {
+        "audit_deleted": int(audit_deleted or 0),
+        "query_logs_deleted": int(query_deleted or 0),
+        "sessions_deleted": int(session_deleted or 0),
+        "audit_cutoff": audit_cutoff,
+        "query_log_cutoff": query_cutoff,
+    }

@@ -21,7 +21,6 @@ import hashlib
 import io
 import json
 import re
-import threading
 import time
 import uuid
 import zipfile
@@ -1509,45 +1508,31 @@ def start_contract_review_job(
     *,
     actor: str = "system",
     force: bool = False,
-    runner: Callable[..., dict] | None = None,
 ) -> dict:
-    job_id = "cjob_" + uuid.uuid4().hex[:12]
-    store.create_contract_job(settings.db_path, job_id, contract["id"], actor=actor, force=force)
+    """Queue an async contract review on the durable job queue (v1.3, P0-1).
 
-    def _work() -> None:
-        store.update_contract_job(
-            settings.db_path, job_id, status="running", stage="starting", progress=2, message="开始审查"
-        )
+    The job row is created in ``contract_review_jobs`` immediately so clients can
+    poll progress; a durable ``jobs`` row of kind ``contract.review`` executes it
+    on a worker (in-process thread or ``python -m app.jobs``). If the process
+    dies mid-review the lease expires and another worker re-runs it.
+    """
+    the_job_id = "cjob_" + uuid.uuid4().hex[:12]
+    store.create_contract_job(settings.db_path, the_job_id, contract["id"], actor=actor, force=force)
+    from . import job_handlers
 
-        def progress(stage: str, percent: int, message: str) -> None:
-            store.update_contract_job(
-                settings.db_path, job_id, status="running", stage=stage, progress=percent, message=message
-            )
-
-        try:
-            func = runner or run_contract_review
-            result = func(settings, contract, actor=actor, force=force, progress=progress)
-            store.update_contract_job(
-                settings.db_path,
-                job_id,
-                status="completed",
-                stage="completed",
-                progress=100,
-                message="审查完成",
-                review_id=result["review"]["id"],
-            )
-        except Exception as exc:  # noqa: BLE001 - job records failure instead of crashing
-            store.update_contract_job(
-                settings.db_path,
-                job_id,
-                status="failed",
-                stage="failed",
-                message="审查失败",
-                error=f"{type(exc).__name__}: {str(exc)[:300]}",
-            )
-
-    threading.Thread(target=_work, name=f"contract-job-{job_id}", daemon=True).start()
-    return store.get_contract_job(settings.db_path, job_id) or {}
+    job_handlers.submit(
+        settings,
+        job_handlers.KIND_CONTRACT_REVIEW,
+        {
+            "contract_job_id": the_job_id,
+            "contract_id": contract["id"],
+            "actor": actor,
+            "force": bool(force),
+        },
+        idempotency_key=f"contract-job:{the_job_id}",
+        max_attempts=max(2, settings.job_max_attempts),
+    )
+    return store.get_contract_job(settings.db_path, the_job_id) or {}
 
 
 # ------------------------------------------------------------ detail / listing / diff

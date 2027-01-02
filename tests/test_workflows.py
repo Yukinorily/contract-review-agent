@@ -67,6 +67,7 @@ def join_handler(ctx):
 def login(client, username, password):
     response = client.post("/api/auth/login", json={"username": username, "password": password})
     assert response.status_code == 200, response.text
+    client.cookies.clear()  # keep bearer-only API semantics (cookie auth is tested separately)
     return {"Authorization": f"Bearer {response.json()['token']}"}
 
 
@@ -330,7 +331,7 @@ def test_gate_rejection_skips_downstream_and_cancel_stops_waiting_run(tmp_path):
 def test_contract_workflow_high_risk_path_end_to_end(tmp_path):
     client = make_client(tmp_path)
     health = client.get("/api/health").json()
-    assert health["version"] == "1.2.0"
+    assert health["version"] == "1.3.0"
     automation = health["workflow_automation"]
     assert automation["enabled"] is True
     assert [item["id"] for item in automation["definitions"]] == ["contract_review"]

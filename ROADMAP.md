@@ -1,6 +1,6 @@
 # 版本迭代路线图
 
-> 当前最新版本：**v1.2.0（正式版 + 故障助手 + 流程自动化）**；下方按版本从早到晚记录迭代历史与剩余待办。
+> 当前最新版本：**v1.3.0（正式版 + 故障助手 + 流程自动化 + P0 可靠性与安全基线）**；下方按版本从早到晚记录迭代历史与剩余待办。
 
 > 原则：每一版都能独立运行、可评测、可演示；优先补 JD 里权重最高但 v0.1 还缺的能力。
 > 参考仓库在项目根目录 `references/`（浅克隆），对应关系写在每一步里。
@@ -168,6 +168,20 @@
 - [ ] 审批门超时（TTL）、自动升级/提醒、通知渠道（邮件/IM）；Webhook / 定时 / 事件触发
 - [ ] 可视化画布、运行回放 UI；工作流运行 SSE；节点级超时与重试退避策略
 - [ ] 第二条业务工作流：故障处置（回滚/重启/扩容）经人工审批后执行 pending action；合同审查拆细为规则/LLM/校验/修订稿独立节点
+
+## v1.3 P0 可靠性与安全基线（2027-01-02 已完成）
+
+已完成（107 个 pytest，其中 `tests/test_p0_*.py` 23 个）：
+- [x] **P0-1 持久化任务队列 + 独立 worker**：`app/jobs.py`（SQLite `jobs` 表、`BEGIN IMMEDIATE` 抢占、租约 + 心跳续租、线性退避重试、幂等入队、`recover_expired_jobs`）；`app/job_handlers.py`（`contract.review` / `workflow.execute`、启动恢复 `startup`、每日维护）；合同异步审查与工作流启动/审批续跑改走队列；`python -m app.jobs` 可独立运行；`GET /api/jobs`、`/api/health.jobs`
+- [x] **P0-2 工作流引擎补硬伤**：节点 `timeout_seconds`（超时失败可重试）；审批门 `ttl_seconds` + `expires_at`，过期标 `expired`/下游 `skipped`/运行 `failed`，迟到审批 409；`reset_for_recovery` + `recover_interrupted` 启动续跑中断运行（退还被中断尝试次数）；`workflow_effects` 表 + `ctx.run_effect(kind, fn)` 副作用幂等；合同流程配置审查节点 300s 超时、审批门 24h TTL
+- [x] **P0-3 LangGraph 持久化 checkpointer**：`app/checkpointing.py`（`SqliteSaver`、独立 `*_checkpoints.db`、`actor:session` 键、`durability=sync`）；Agent 与故障助手图接入；`agent_threads` 丢失时可从 checkpoint 重建历史；`prune_checkpoints` 按天数与每 thread 条数清理
+- [x] **P0-4 账号与密钥基线**：`APP_SEED_DEMO_USERS` 默认 0 + `APP_ADMIN_USERNAME/PASSWORD` 引导管理员 + `scripts/create_user.py`；HttpOnly/SameSite Cookie 会话 + `app_csrf` 双提交（写请求 `X-CSRF-Token`，Bearer 豁免），前端移除 localStorage token；改密（策略+吊销会话）、管理员建号/禁用/启用/解锁、登录失败锁定；审计/查询日志脱敏；审计 ≥180 天/查询 90 天留存清理
+- [x] **文档与发布**：README v1.3、ROADMAP、.env.example、requirements（`langgraph-checkpoint-sqlite`）、CI 版本断言 1.3.0
+
+仍待（P1/P2，见《下一步优化建议-调研总结-2027-01-02.md》）：
+- [ ] P1-1 reranker；P1-2 条款级分块与 Docling；P1-3 RAGAS/DeepEval/红队上 CI；P1-4 Agent 轨迹评测与 pass^k；P1-5 OTel GenAI（`gen_ai.*` span）与看板
+- [ ] P0 留下的增强：并行/子工作流节点、审批门提醒与升级、任务优先级/死信重放、SSO/OIDC/MFA、PostgresSaver 多机部署
+- [ ] P2：OWASP 自查与 Dual-LLM 隔离、真实遥测/工单接入、合规准备
 
 ## 面试时应该能讲清的 6 件事
 

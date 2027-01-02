@@ -1,4 +1,4 @@
-"""FastAPI entrypoint for the enterprise knowledge base, contract review, incident copilot & workflow automation platform (v1.2).
+"""FastAPI entrypoint for the enterprise knowledge base, contract review, incident copilot & workflow automation platform (v1.3).
 
 v1.0: local login + RBAC, document/contract department & classification ACL
 enforced in both Qdrant and BM25 retrieval, guardrails, rate limiting, daily
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import time
 import uuid
 from pathlib import Path
@@ -22,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import contracts as contract_service
-from . import incident_data, incident_service, observability, security, store, workflow_service
+from . import incident_data, incident_service, job_handlers, observability, security, store, workflow_service
 from .agent_service import resume_after_confirmation, run_agent
 from .config import Settings
 from .embeddings import EmbeddingError, build_embedding_provider
@@ -40,6 +41,20 @@ THREAD_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=60)
     password: str = Field(..., min_length=1, max_length=200)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=200)
+    new_password: str = Field(..., min_length=8, max_length=200)
+
+
+class AdminCreateUserRequest(BaseModel):
+    username: str = Field(..., min_length=2, max_length=32)
+    password: str = Field(..., min_length=8, max_length=200)
+    role: str = Field(default="member", max_length=24)
+    department: str = Field(default="general", max_length=32)
+    clearance: str = Field(default="internal", max_length=24)
+    display_name: str = Field(default="", max_length=60)
 
 
 class QueryRequest(BaseModel):
@@ -120,8 +135,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     store.init_db(settings.db_path)
     store.seed_demo_tickets(settings.db_path)
-    if settings.seed_demo_users:
-        security.seed_demo_users(settings.db_path)
+    bootstrapped: dict = {}
+    if settings.auth_required and store.count_users(settings.db_path) == 0:
+        # P0-4: demo accounts are opt-in. Without them either an explicit
+        # bootstrap admin from env (APP_ADMIN_USERNAME/APP_ADMIN_PASSWORD) or
+        # scripts/create_user.py is required before anyone can log in.
+        if settings.seed_demo_users:
+            bootstrapped["demo_users"] = security.seed_demo_users(settings.db_path)
+        elif settings.admin_bootstrap_username and settings.admin_bootstrap_password:
+            try:
+                security.bootstrap_admin(
+                    settings.db_path,
+                    settings.admin_bootstrap_username,
+                    settings.admin_bootstrap_password,
+                )
+                bootstrapped["admin"] = settings.admin_bootstrap_username
+            except ValueError as exc:
+                bootstrapped["admin_error"] = str(exc)
+        else:
+            bootstrapped["admin"] = None
+            print(
+                "[bootstrap] users 表为空：请设置 APP_SEED_DEMO_USERS=1（仅本地演示）或 "
+                "APP_ADMIN_USERNAME/APP_ADMIN_PASSWORD，或运行 scripts/create_user.py 初始化管理员"
+            )
+    startup_summary = job_handlers.startup(settings)
     provider = build_embedding_provider(settings)
     vector_store = make_vector_store(settings, provider)
     index_info = ensure_index(settings, provider, vector_store)
@@ -130,25 +167,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="企业知识库、合同审核与故障助手平台",
         description=(
-            "企业知识库、LangGraph Agent、合同审核、故障响应 Copilot 与流程自动化平台 v1.2.0：本地登录/RBAC（含法务复核角色）、"
+            "企业知识库、LangGraph Agent、合同审核、故障响应 Copilot 与流程自动化平台 v1.3.0：本地登录/RBAC（含法务复核角色）、Cookie 会话 + CSRF、"
             "文档与合同部门/密级过滤、工具授权与人工确认、多轮会话、SSE 流式回答、合同条款解析与规则审查、"
             "可执行修订与 Word 修订稿导出、独立校验、PII 脱敏、异步审查任务、版本对比与规则统计；"
             "故障助手提供指标/日志/变更/Runbook 证据收集、结构化诊断与证据校验、故障工单人工确认和复盘导出；"
-            "流程自动化提供 YAML/JSON DAG 工作流引擎：拓扑排序、条件分支、重试与幂等键、人工审批门挂起/恢复、步骤快照与事件日志。"
+            "流程自动化提供 YAML/JSON DAG 工作流引擎：拓扑排序、条件分支、重试与幂等键、人工审批门挂起/恢复（TTL）、节点超时、崩溃恢复、步骤快照与事件日志；" 
+            "v1.3 增加持久化任务队列与独立 worker、LangGraph 持久化检查点、账号安全基线与日志脱敏。"
         ),
-        version="1.2.0",
+        version="1.3.0",
     )
     app.state.settings = settings
     app.state.provider = provider
     app.state.vector_store = vector_store
     app.state.index_info = index_info
     app.state.limiter = limiter
+    app.state.bootstrap = bootstrapped
+    app.state.startup_summary = startup_summary
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     # ------------------------------------------------------------------ auth
-    def current_user(authorization: str | None = Header(default=None)) -> dict:
+    def current_user(request: Request, authorization: str | None = Header(default=None)) -> dict:
         if not settings.auth_required:
             return {
                 "username": None,
@@ -158,8 +198,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "clearance": "confidential",
                 "anonymous": True,
             }
-        token = _bearer_token(authorization)
-        user = security.resolve_session(settings.db_path, token) if token else None
+        bearer = _bearer_token(authorization)
+        cookie_token = request.cookies.get(settings.session_cookie_name)
+        token = bearer or cookie_token
+        if not token:
+            raise HTTPException(
+                status_code=401,
+                detail="未登录或会话已过期，请先登录",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        # P0-4 CSRF: cookie-authenticated state-changing requests must echo the
+        # non-HttpOnly app_csrf cookie in the X-CSRF-Token header (double submit).
+        # Pure Bearer-token API clients are exempt (they never send cookies).
+        if not bearer and request.method.upper() not in {"GET", "HEAD", "OPTIONS"}:
+            if not security.verify_csrf(
+                request.cookies.get(settings.csrf_cookie_name),
+                request.headers.get("x-csrf-token"),
+            ):
+                raise HTTPException(
+                    status_code=403,
+                    detail="CSRF 校验失败：缺少或无效的 X-CSRF-Token 请求头",
+                )
+        user = security.resolve_session(settings.db_path, token)
         if not user:
             raise HTTPException(
                 status_code=401,
@@ -182,6 +242,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not security.can_view_contract_analytics(user):
             raise HTTPException(status_code=403, detail="只有法务复核人、审批人或管理员可以查看审查统计")
         return user
+
+    def admin_user(user: dict = Depends(current_user)) -> dict:
+        if security.is_anonymous(user) or user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="只有管理员可以执行该操作")
+        return user
+
+    def _set_auth_cookies(response: Response, session: dict, request: Request) -> str:
+        ttl = max(60, int(settings.session_ttl_seconds))
+        response.set_cookie(
+            settings.session_cookie_name,
+            session["token"],
+            max_age=ttl,
+            httponly=True,
+            samesite="lax",
+            secure=settings.cookie_secure,
+            path="/",
+        )
+        csrf = request.cookies.get(settings.csrf_cookie_name) or secrets.token_urlsafe(24)
+        response.set_cookie(
+            settings.csrf_cookie_name,
+            csrf,
+            max_age=ttl,
+            httponly=False,
+            samesite="lax",
+            secure=settings.cookie_secure,
+            path="/",
+        )
+        return csrf
 
     def enforce_rate(request: Request, user: dict) -> None:
         limit = settings.rate_limit_per_minute
@@ -206,7 +294,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # ------------------------------------------------------------- auth APIs
     @app.post("/api/auth/login")
-    def login(payload: LoginRequest, request: Request) -> dict:
+    def login(payload: LoginRequest, request: Request, response: Response) -> dict:
         ip = request.client.host if request.client else "unknown"
         allowed, retry_after = limiter.allow(f"login:{ip}", 30)
         if not allowed:
@@ -225,20 +313,53 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "anonymous": True,
             }
             return {"token": "", "expires_at": None, "user": user}
+        username = (payload.username or "").strip().lower()
+        existing = store.get_user(settings.db_path, username)
+        if existing and security.is_locked(existing):
+            remaining = security.lock_remaining_seconds(existing)
+            store.audit(
+                settings.db_path, username[:60], "auth_login",
+                {"username": username[:60], "reason": "locked"}, "locked",
+            )
+            raise HTTPException(
+                status_code=429,
+                detail="登录失败次数过多，账号已临时锁定，请稍后再试",
+                headers={"Retry-After": str(remaining)},
+            )
         user = security.authenticate(settings.db_path, payload.username, payload.password)
         if not user:
+            locked_now = False
+            if existing and existing.get("active"):
+                state = security.record_login_failure(
+                    settings.db_path,
+                    username,
+                    max_failures=settings.login_max_failures,
+                    lockout_seconds=settings.login_lockout_seconds,
+                )
+                locked_now = bool(state.get("locked_until"))
             store.audit(
                 settings.db_path,
                 (payload.username or "unknown")[:60],
                 "auth_login",
-                {"username": (payload.username or "")[:60]},
+                {"username": (payload.username or "")[:60], "locked_now": locked_now},
                 "failed",
             )
+            if locked_now:
+                raise HTTPException(
+                    status_code=429,
+                    detail="登录失败次数过多，账号已临时锁定，请稍后再试",
+                    headers={"Retry-After": str(settings.login_lockout_seconds)},
+                )
             raise HTTPException(status_code=401, detail="用户名或密码错误")
+        store.clear_login_failures(settings.db_path, user["username"])
         session = security.create_session(
             settings.db_path, user["username"], settings.session_ttl_seconds
         )
-        store.audit(settings.db_path, user["username"], "auth_login", {"ip": ip}, "ok")
+        _set_auth_cookies(response, session, request)
+        store.audit(
+            settings.db_path, user["username"], "auth_login",
+            {"ip": ip, "auth_scheme": "cookie+bearer"}, "ok",
+        )
         return {
             "token": session["token"],
             "expires_at": session["expires_at"],
@@ -247,18 +368,133 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/auth/logout")
     def logout(
+        request: Request,
+        response: Response,
         authorization: str | None = Header(default=None),
         user: dict = Depends(current_user),
     ) -> dict:
-        token = _bearer_token(authorization)
+        token = _bearer_token(authorization) or request.cookies.get(settings.session_cookie_name)
         security.revoke_session(settings.db_path, token or "")
+        response.delete_cookie(settings.session_cookie_name, path="/")
+        response.delete_cookie(settings.csrf_cookie_name, path="/")
         if not security.is_anonymous(user):
             store.audit(settings.db_path, user["username"], "auth_logout", {}, "ok")
         return {"ok": True}
 
     @app.get("/api/auth/me")
     def me(user: dict = Depends(current_user)) -> dict:
-        return {"user": security.public_user(user), "anonymous": security.is_anonymous(user)}
+        return {
+            "user": security.public_user(user),
+            "anonymous": security.is_anonymous(user),
+            "auth_scheme": "bearer_or_cookie" if settings.auth_required else "disabled_demo",
+        }
+
+    @app.post("/api/auth/change-password")
+    def change_password(
+        payload: ChangePasswordRequest,
+        request: Request,
+        response: Response,
+        user: dict = Depends(current_user),
+    ) -> dict:
+        if security.is_anonymous(user):
+            raise HTTPException(status_code=400, detail="匿名演示模式不支持修改密码")
+        ok, message = security.change_password(
+            settings.db_path, user["username"], payload.current_password, payload.new_password
+        )
+        if not ok:
+            store.audit(
+                settings.db_path, user["username"], "auth_change_password", {}, "denied"
+            )
+            raise HTTPException(status_code=400, detail=message)
+        session = security.create_session(
+            settings.db_path, user["username"], settings.session_ttl_seconds
+        )
+        _set_auth_cookies(response, session, request)
+        store.audit(settings.db_path, user["username"], "auth_change_password", {}, "ok")
+        return {"ok": True, "token": session["token"], "expires_at": session["expires_at"]}
+
+    # ------------------------------------------------------- account admin (P0-4)
+    def _admin_user_view(item: dict) -> dict:
+        locked = security.is_locked(item)
+        return {
+            "username": item.get("username"),
+            "display_name": item.get("display_name"),
+            "role": item.get("role"),
+            "department": item.get("department"),
+            "clearance": item.get("clearance"),
+            "active": bool(item.get("active")),
+            "failed_attempts": int(item.get("failed_attempts") or 0),
+            "locked": locked,
+            "locked_until": item.get("locked_until"),
+            "password_changed_at": item.get("password_changed_at"),
+            "created_at": item.get("created_at"),
+        }
+
+    @app.get("/api/admin/users")
+    def admin_list_users(user: dict = Depends(admin_user)) -> dict:
+        return {
+            "users": [_admin_user_view(item) for item in store.list_users(settings.db_path)],
+            "password_policy": "至少 8 位且同时包含字母和数字",
+        }
+
+    @app.post("/api/admin/users")
+    def admin_create_user(payload: AdminCreateUserRequest, user: dict = Depends(admin_user)) -> dict:
+        try:
+            created = security.create_account(
+                settings.db_path,
+                username=payload.username,
+                password=payload.password,
+                role=payload.role,
+                department=payload.department,
+                clearance=payload.clearance,
+                display_name=payload.display_name or payload.username,
+            )
+        except ValueError as exc:
+            message = str(exc)
+            status_code = 409 if "已存在" in message else 422
+            raise HTTPException(status_code=status_code, detail=message) from exc
+        store.audit(
+            settings.db_path, user["username"], "admin_create_user",
+            {"username": created["username"], "role": created["role"]}, "ok",
+        )
+        raw = store.get_user(settings.db_path, created["username"]) or created
+        return {"user": _admin_user_view(raw)}
+
+    @app.post("/api/admin/users/{username}/disable")
+    def admin_disable_user(username: str, user: dict = Depends(admin_user)) -> dict:
+        target = str(username or "").strip().lower()
+        if target == user.get("username"):
+            raise HTTPException(status_code=400, detail="不能禁用当前登录的管理员自己")
+        if not store.set_user_active(settings.db_path, target, False):
+            raise HTTPException(status_code=404, detail="用户不存在")
+        revoked = store.delete_user_sessions(settings.db_path, target)
+        store.audit(
+            settings.db_path, user["username"], "admin_disable_user",
+            {"username": target, "revoked_sessions": revoked}, "ok",
+        )
+        raw = store.get_user(settings.db_path, target) or {}
+        return {"user": _admin_user_view(raw), "revoked_sessions": revoked}
+
+    @app.post("/api/admin/users/{username}/enable")
+    def admin_enable_user(username: str, user: dict = Depends(admin_user)) -> dict:
+        target = str(username or "").strip().lower()
+        if store.get_user(settings.db_path, target) is None:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        store.set_user_active(settings.db_path, target, True)
+        store.clear_login_failures(settings.db_path, target)
+        store.audit(settings.db_path, user["username"], "admin_enable_user", {"username": target}, "ok")
+        raw = store.get_user(settings.db_path, target) or {}
+        return {"user": _admin_user_view(raw)}
+
+    @app.post("/api/admin/users/{username}/unlock")
+    def admin_unlock_user(username: str, user: dict = Depends(admin_user)) -> dict:
+        target = str(username or "").strip().lower()
+        if store.get_user(settings.db_path, target) is None:
+            raise HTTPException(status_code=404, detail="用户不存在")
+        store.clear_login_failures(settings.db_path, target)
+        store.audit(settings.db_path, user["username"], "admin_unlock_user", {"username": target}, "ok")
+        raw = store.get_user(settings.db_path, target) or {}
+        return {"user": _admin_user_view(raw)}
 
     # ------------------------------------------------------------ static/health
     @app.get("/", include_in_schema=False)
@@ -287,7 +523,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         status = index_status(settings, provider, vector_store)
         return {
             "status": "ok",
-            "version": "1.2.0",
+            "version": "1.3.0",
             "llm_configured": settings.llm_enabled,
             "llm_model": settings.llm_model if settings.llm_enabled else None,
             "prompt_version": observability.active_prompt_version(settings),
@@ -315,6 +551,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "demo_users": [item["username"] for item in security.DEMO_USERS]
                 if settings.seed_demo_users and settings.auth_required
                 else [],
+                "seed_demo_users": settings.seed_demo_users,
+                "cookie_auth": {
+                    "enabled": settings.auth_required,
+                    "session_cookie": settings.session_cookie_name,
+                    "http_only": True,
+                    "same_site": "lax",
+                    "secure": settings.cookie_secure,
+                    "csrf": "double_submit_header_X-CSRF-Token",
+                },
+                "login_lockout": {
+                    "max_failures": settings.login_max_failures,
+                    "lockout_seconds": settings.login_lockout_seconds,
+                },
+                "password_policy": "至少 8 位且同时包含字母和数字",
+                "audit_retention_days": settings.audit_retention_days,
+                "query_log_retention_days": settings.query_log_retention_days,
+                "log_redaction": "audit/query logs scrub sk-* / ghp_* / bearer / password fields",
+            },
+            "jobs": {
+                "queue": "sqlite_jobs (BEGIN IMMEDIATE claim + lease/heartbeat)",
+                "worker": "in-process thread (lazy) or standalone `python -m app.jobs`",
+                "kinds": sorted(job_handlers.default_handlers(settings).keys()),
+                "lease_seconds": settings.job_lease_seconds,
+                "max_attempts": settings.job_max_attempts,
+                "counts": store.count_jobs(settings.db_path),
+                "endpoints": {"list": "GET /api/jobs"},
+            },
+            "checkpointing": {
+                "enabled": True,
+                "saver": "langgraph.checkpoint.sqlite.SqliteSaver",
+                "graph_thread_key": "actor:session",
+                "durability": "sync",
+                "retention_days": settings.checkpoint_retention_days,
+                "keep_latest_per_thread": settings.checkpoint_keep_latest,
+                "used_by": ["agent", "incident_copilot"],
             },
             "agent": {
                 "framework": "langgraph",
@@ -407,6 +678,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "run_resume",
                     "step_snapshots",
                     "append_only_events",
+                    "node_timeout",
+                    "gate_ttl_expiry",
+                    "crash_recovery",
+                    "effect_idempotency_registry",
                 ],
                 "definitions": _workflow_definitions_safe(),
                 "gate_roles_default": ["legal_reviewer", "approver", "admin"],
@@ -1110,6 +1385,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers={"Content-Disposition": disposition},
         )
 
+
+    @app.get("/api/jobs")
+    def list_jobs(
+        status: str | None = Query(default=None),
+        kind: str | None = Query(default=None),
+        limit: int = Query(default=50, ge=1, le=200),
+        user: dict = Depends(ops_user),
+    ) -> dict:
+        rows = store.list_jobs(settings.db_path, status=status, kind=kind, limit=limit)
+        return {
+            "jobs": [
+                {
+                    "id": item["id"],
+                    "kind": item["kind"],
+                    "status": item["status"],
+                    "attempts": item["attempts"],
+                    "max_attempts": item["max_attempts"],
+                    "run_after": item.get("run_after"),
+                    "lease_owner": item.get("lease_owner"),
+                    "last_error": item.get("last_error"),
+                    "created_at": item.get("created_at"),
+                    "finished_at": item.get("finished_at"),
+                }
+                for item in rows
+            ],
+            "counts": store.count_jobs(settings.db_path),
+        }
 
     # ------------------------------------------------- workflow automation v1.2
     def _visible_run_or_404(run_id: str, user: dict) -> dict:

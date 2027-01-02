@@ -37,6 +37,7 @@ def make_client(tmp_path, **overrides):
 def login(client, username, password):
     response = client.post("/api/auth/login", json={"username": username, "password": password})
     assert response.status_code == 200, response.text
+    client.cookies.clear()  # keep bearer-only API semantics (cookie auth is tested separately)
     data = response.json()
     return {"Authorization": f"Bearer {data['token']}"}, data["user"]
 

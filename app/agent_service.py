@@ -22,7 +22,7 @@ from typing import Any, Callable, TypedDict
 import httpx
 from langgraph.graph import END, START, StateGraph
 
-from . import observability, security, store
+from . import checkpointing, observability, security, store
 from .config import Settings
 from .embeddings import EmbeddingProvider
 from .guardrails import screen_question
@@ -237,8 +237,13 @@ def build_agent_graph(
     acl: dict | None = None,
     user: dict | None = None,
     thread_id: str | None = None,
+    checkpointer: Any | None = None,
 ):
-    """Compile the LangGraph state graph for one request/turn."""
+    """Compile the LangGraph state graph for one request/turn.
+
+    When ``checkpointer`` is given (v1.3 P0-3, a ``SqliteSaver``) every
+    super-step is persisted under the ``actor:thread_id`` checkpoint key.
+    """
     acl = acl or {"is_admin": True, "departments": None, "classifications": None}
 
     def agent_node(state: AgentState) -> AgentState:
@@ -473,7 +478,7 @@ def build_agent_graph(
     builder.add_edge(START, "agent")
     builder.add_conditional_edges("agent", route_after_agent, {"tools": "tools", END: END})
     builder.add_conditional_edges("tools", route_after_tools, {"agent": "agent", END: END})
-    return builder.compile()
+    return builder.compile(checkpointer=checkpointer) if checkpointer is not None else builder.compile()
 
 
 def _trim_messages(messages: list[dict], max_turns: int = MAX_HISTORY_TURNS) -> list[dict]:
@@ -591,6 +596,14 @@ def _load_thread_messages(
             if existing["actor"] != actor:
                 raise PermissionError("不能访问他人的会话")
             return list(existing["messages"]), list(existing["citations"])
+        # P0-3 fallback: rebuild history from the durable LangGraph checkpoint
+        # (covers a lost/migrated agent_threads row after a restart).
+        values = checkpointing.load_checkpoint_values(settings, actor, thread_id)
+        if values and isinstance(values.get("messages"), list) and values["messages"]:
+            messages = list(values["messages"])
+            if not messages or messages[0].get("role") != "system":
+                messages = [{"role": "system", "content": SYSTEM_PROMPT}] + messages
+            return messages, list(values.get("citations") or [])
     return [{"role": "system", "content": SYSTEM_PROMPT}], []
 
 
@@ -716,9 +729,16 @@ def run_agent(
         return result
 
     chat = chat_fn or (lambda msgs: call_llm_with_tools(settings, msgs))
+    checkpointer = checkpointing.get_checkpointer(settings) if thread_id else None
     graph = build_agent_graph(
-        settings, provider, vector_store, actor, chat, acl=acl, user=user, thread_id=thread_id
+        settings, provider, vector_store, actor, chat, acl=acl, user=user, thread_id=thread_id,
+        checkpointer=checkpointer,
     )
+    graph_config: dict = {"recursion_limit": settings.agent_max_steps * 3 + 8}
+    if checkpointer is not None:
+        graph_config = checkpointing.checkpoint_config(
+            settings, actor, thread_id or "", recursion_limit=settings.agent_max_steps * 3 + 8
+        )
     initial: AgentState = {
         "messages": messages,
         "steps": 0,
@@ -734,7 +754,12 @@ def run_agent(
         "llm_calls": 0,
     }
     try:
-        final_state = graph.invoke(initial, config={"recursion_limit": settings.agent_max_steps * 3 + 8})
+        if checkpointer is not None:
+            # durability="sync": persist every super-step before continuing so a
+            # crash mid-turn leaves a resumable checkpoint.
+            final_state = graph.invoke(initial, config=graph_config, durability="sync")
+        else:
+            final_state = graph.invoke(initial, config=graph_config)
     except Exception as exc:  # noqa: BLE001 - degrade safely to RAG
         result = _fallback_rag(
             settings,
@@ -935,9 +960,16 @@ def resume_after_confirmation(
         return followup
 
     chat = chat_fn or (lambda msgs: call_llm_with_tools(settings, msgs))
+    checkpointer = checkpointing.get_checkpointer(settings) if thread_id else None
     graph = build_agent_graph(
-        settings, provider, vector_store, actor, chat, acl=acl, user=owner, thread_id=thread_id
+        settings, provider, vector_store, actor, chat, acl=acl, user=owner, thread_id=thread_id,
+        checkpointer=checkpointer,
     )
+    graph_config: dict = {"recursion_limit": settings.agent_max_steps * 3 + 8}
+    if checkpointer is not None:
+        graph_config = checkpointing.checkpoint_config(
+            settings, actor, thread_id or "", recursion_limit=settings.agent_max_steps * 3 + 8
+        )
     initial: AgentState = {
         "messages": messages,
         "steps": 0,
@@ -953,7 +985,10 @@ def resume_after_confirmation(
         "llm_calls": 0,
     }
     try:
-        final_state = graph.invoke(initial, config={"recursion_limit": settings.agent_max_steps * 3 + 8})
+        if checkpointer is not None:
+            final_state = graph.invoke(initial, config=graph_config, durability="sync")
+        else:
+            final_state = graph.invoke(initial, config=graph_config)
         followup = build_result(final_state, "agent_llm_resume", settings.llm_model, final_state.get("warning"))
         final_messages = final_state.get("messages") or messages
         final_citations = final_state.get("citations") or citations

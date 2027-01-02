@@ -114,17 +114,40 @@ class Settings:
     llm_price_output_per_1m: float = 0.0
     cost_currency: str = "CNY"
     prompt_version_override: str = ""
-    # security / governance (v0.5)
+    # security / governance (v0.5; v1.3 P0-4 baseline)
     auth_required: bool = True
-    seed_demo_users: bool = True
+    seed_demo_users: bool = False  # P0-4: demo accounts are opt-in, never on by default
+    admin_bootstrap_username: str = ""
+    admin_bootstrap_password: str = ""
     session_ttl_seconds: int = 28800
     rate_limit_per_minute: int = 120
     daily_request_limit: int = 0
     daily_cost_limit: float = 0.0
+    login_max_failures: int = 5
+    login_lockout_seconds: int = 900
+    session_cookie_name: str = "app_session"
+    csrf_cookie_name: str = "app_csrf"
+    cookie_secure: bool = False
+    audit_retention_days: int = 180
+    query_log_retention_days: int = 90
+    # persistence / background jobs (v1.3 P0-1/P0-3)
+    job_poll_interval: float = 0.25
+    job_lease_seconds: int = 60
+    job_max_attempts: int = 3
+    checkpoint_db_path: Path | None = None
+    checkpoint_retention_days: int = 30
+    checkpoint_keep_latest: int = 50
 
     @property
     def llm_enabled(self) -> bool:
         return bool(self.llm_api_key.strip())
+
+    @property
+    def resolved_checkpoint_db_path(self) -> Path:
+        """Checkpoint store next to the main DB unless explicitly configured."""
+        if self.checkpoint_db_path:
+            return Path(self.checkpoint_db_path)
+        return Path(self.db_path).with_name((Path(self.db_path).stem or "app") + "_checkpoints.db")
 
     @property
     def qdrant_mode(self) -> str:
@@ -189,9 +212,24 @@ class Settings:
             cost_currency=os.getenv("APP_COST_CURRENCY", "CNY").strip() or "CNY",
             prompt_version_override=os.getenv("APP_PROMPT_VERSION", "").strip(),
             auth_required=_env_bool("APP_AUTH_REQUIRED", True),
-            seed_demo_users=_env_bool("APP_SEED_DEMO_USERS", True),
+            seed_demo_users=_env_bool("APP_SEED_DEMO_USERS", False),
+            admin_bootstrap_username=os.getenv("APP_ADMIN_USERNAME", "").strip().lower(),
+            admin_bootstrap_password=os.getenv("APP_ADMIN_PASSWORD", ""),
             session_ttl_seconds=max(300, _env_int("APP_SESSION_TTL_SECONDS", 28800)),
             rate_limit_per_minute=max(0, _env_int("APP_RATE_LIMIT_PER_MINUTE", 120)),
             daily_request_limit=max(0, _env_int("APP_DAILY_REQUEST_LIMIT", 0)),
             daily_cost_limit=max(0.0, _env_float("APP_DAILY_COST_LIMIT", 0.0)),
+            login_max_failures=max(3, min(20, _env_int("APP_LOGIN_MAX_FAILURES", 5))),
+            login_lockout_seconds=max(30, _env_int("APP_LOGIN_LOCKOUT_SECONDS", 900)),
+            session_cookie_name=os.getenv("APP_SESSION_COOKIE", "app_session").strip() or "app_session",
+            csrf_cookie_name=os.getenv("APP_CSRF_COOKIE", "app_csrf").strip() or "app_csrf",
+            cookie_secure=_env_bool("APP_COOKIE_SECURE", False),
+            audit_retention_days=max(180, _env_int("APP_AUDIT_RETENTION_DAYS", 180)),
+            query_log_retention_days=max(30, _env_int("APP_QUERY_LOG_RETENTION_DAYS", 90)),
+            job_poll_interval=max(0.05, _env_float("APP_JOB_POLL_INTERVAL", 0.25)),
+            job_lease_seconds=max(5, _env_int("APP_JOB_LEASE_SECONDS", 60)),
+            job_max_attempts=max(1, min(10, _env_int("APP_JOB_MAX_ATTEMPTS", 3))),
+            checkpoint_db_path=Path(os.getenv("APP_CHECKPOINT_DB_PATH")) if os.getenv("APP_CHECKPOINT_DB_PATH", "").strip() else None,
+            checkpoint_retention_days=max(1, _env_int("APP_CHECKPOINT_RETENTION_DAYS", 30)),
+            checkpoint_keep_latest=max(2, _env_int("APP_CHECKPOINT_KEEP_LATEST", 50)),
         )

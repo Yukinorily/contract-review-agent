@@ -1,7 +1,8 @@
-# 企业知识库、Agent、合同审核、故障助手与流程自动化平台（v1.2.0）
+# 企业知识库、Agent、合同审核、故障助手与流程自动化平台（v1.3.0）
 
 一个可离线运行、也能接真实模型的企业 AI 应用：
 
+- **可靠性与安全基线（v1.3 新增）**：持久化 SQLite 任务队列 + 租约抢占 worker（`python -m app.jobs` 可独立部署、崩溃自动续跑）；工作流节点超时、审批门 TTL 过期、启动恢复扫描、副作用幂等登记表；LangGraph `SqliteSaver` 持久化检查点（`actor:session`、`durability=sync`、留存清理）；HttpOnly Cookie 会话 + CSRF 双提交、演示账号默认关闭、管理员引导/改密/禁用/登录失败锁定、审计与查询日志脱敏及保留期
 - **流程自动化（Workflow Automation，v1.2 新增）**：通用 YAML/JSON DAG 工作流引擎 —— 拓扑排序/环检测、条件分支与跳过传播、重试 + 确定性幂等键、**人工审批门挂起/恢复（等待落库）**、步骤输入输出快照与追加式事件日志；内置「合同审查流程」（解析 → 规则/LLM 审查 → 风险分支 → 法务审批门 → 修订稿/快速通道 → 收尾），前端提供「流程中心」运行列表、步骤时间线与审批卡片
 - **故障助手（SRE Copilot，v1.1 新增）**：证据驱动的故障排查工作流 —— 健康指标 / 日志 / 最近变更 / Runbook 工具收集 → 结构化诊断（根因假设 + 置信度 + 证据编号）→ 证据校验（无证据假设丢弃、指标正常不硬编根因）→ 创建故障工单需审批人确认 → 复盘草稿导出
 - **知识库 / RAG**：上传 TXT / Markdown / PDF / DOCX → 解析切块 → Embedding → Qdrant + SQLite → BM25 + 向量混合检索（RRF）→ 带引用回答
@@ -13,13 +14,13 @@
 
 ## 界面截图（功能页）
 
-### 1. 流程中心：审批门挂起，等待法务确认（v1.2 最新）
+### 1. 流程中心：审批门挂起，等待法务确认（v1.2）
 
 登录后切到「流程中心」：选择合同并启动「合同审查流程」，引擎按 `workflows/contract_review.yaml` 执行——顶部显示运行编号与定义哈希，左侧是运行列表（含步骤进度），右侧步骤时间线展示每个节点的状态、尝试次数、耗时、幂等键与输出快照；到达 `legal_approval` 审批门时运行变为「等待审批」，卡片内给出渲染后的审查摘要与可审批角色，法务复核人/审批人/管理员可填写意见后「通过并继续」或「驳回并终止」。
 
 ![流程中心 · 审批门](docs/screenshots/09-workflow-gate.png)
 
-### 2. 流程中心：审批通过后的步骤时间线与分支跳过（v1.2 最新）
+### 2. 流程中心：审批通过后的步骤时间线与分支跳过（v1.2）
 
 审批通过后运行从审批门恢复：`redline` 分支执行成功，未选中的 `fast_track` 分支按 `run_if` 条件标记为「已跳过」，聚合节点 `finalize` 因声明了 `tolerate_skip` 仍执行并输出最终结论；步骤卡片可展开输出快照，底部事件日志记录 `gate_approved → run_resumed → run_completed` 全过程。
 
@@ -143,7 +144,7 @@ BM25 + Qdrant 向量 RRF 融合检索，回答带 `[n]` 引用；展开可查看
 
 ### LangGraph Agent
 
-- `app/agent_service.py`：LangGraph `StateGraph`，`agent ↔ tools` 循环；最多 `APP_AGENT_MAX_STEPS`（6）步、`APP_AGENT_MAX_TOOL_CALLS`（8）次工具调用
+- `app/agent_service.py`：LangGraph `StateGraph`，`agent ↔ tools` 循环；最多 `APP_AGENT_MAX_STEPS`（6）步、`APP_AGENT_MAX_TOOL_CALLS`（8）次工具调用；v1.3 起编译时接入 `SqliteSaver` 检查点（每次 super-step 落库，`durability=sync`）
 - 工具：`search_knowledge(query)`、`get_ticket(ticket_id)`（按部门过滤）、`create_ticket(title, description, priority)`（写操作，只生成待确认单）
 - 人工确认：仅 `approver / admin` 可调用 `/api/agent/confirm`；拒绝/过期/重复确认幂等；确认结果写回线程并继续生成后续回答
 - 多轮会话：`thread_id` 持久化在 SQLite `agent_threads`（保留最近 4 轮，不拆散工具调用对）；他人线程返回 403
@@ -151,11 +152,14 @@ BM25 + Qdrant 向量 RRF 融合检索，回答带 `[n]` 引用；展开可查看
 
 ### 安全与 AI Governance
 
-- **本地登录会话**：PBKDF2-HMAC-SHA256（120k 次迭代 + 随机盐）+ 不透明 Bearer token（库中只存 SHA-256 哈希，默认 8 小时）；除健康检查、登录、首页外均需登录
+- **本地登录会话**：PBKDF2-HMAC-SHA256（120k 次迭代 + 随机盐）+ 不透明 token（库中只存 SHA-256 哈希，默认 8 小时）；浏览器使用 **HttpOnly + SameSite=Lax Cookie**（JS 读不到），写操作要求双提交 `X-CSRF-Token`；API 客户端仍可用 `Authorization: Bearer`（免 CSRF）。除健康检查、登录、首页外均需登录
+- **账号基线（v1.3）**：演示账号默认关闭（`APP_SEED_DEMO_USERS=0`），空库用 `APP_ADMIN_USERNAME/APP_ADMIN_PASSWORD` 或 `scripts/create_user.py` 初始化管理员；改密（≥8 位字母+数字，吊销其它会话）、管理员禁用/启用/解锁、连续失败 5 次锁定 15 分钟（可配）
 - **RBAC 四角色**：`member`、`legal_reviewer`（跨部门只读 + 合同复核/统计）、`approver`（+ 确认写操作、指标/日志/审计）、`admin`
 - **文档/合同 ACL**：部门 + 密级；Qdrant payload filter 与 BM25 语料同时过滤；合同越权 403 并写审计；故障排查记录按创建人隔离（approver/admin 可见全部）
 - **安全护栏**：Prompt 注入启发式拦截（RAG / 流式 / Agent / 故障助手）、Prompt 加固、限流、每日请求/费用预算；CI 运行 `scripts/scan_secrets.py` 扫描 Key/PAT/私钥
-- **审计**：`audit_log` 覆盖登录、上传/删除、合同审查/复核/报告/修订稿/对比、Agent 对话/确认/续跑、故障助手对话/越权查看/复盘导出、注入拦截等；`GET /api/audit`（approver/admin）
+- **审计与留存**：`audit_log` 覆盖登录/锁定/改密/账号管理、上传/删除、合同审查/复核/报告/修订稿/对比、Agent 对话/确认/续跑、故障助手对话/越权查看/复盘导出、工作流启动/审批/取消/恢复、注入拦截等；`GET /api/audit`（approver/admin）；审计/查询日志落库前做密钥形态脱敏（`sk-*`、`ghp_*`、Bearer、password 等字段），默认审计保留 ≥180 天、查询日志 90 天、过期会话自动清理
+- **持久任务队列（v1.3）**：`jobs` 表 + `BEGIN IMMEDIATE` 抢占 + 租约/心跳：两个 worker 不会重复执行同一任务，worker 崩溃后租约过期自动被接管；合同异步审查与工作流推进都走队列；进程内 worker 懒启动，也可 `python -m app.jobs` 独立进程运行
+- **检查点与恢复（v1.3）**：Agent 与故障助手图的 checkpoint 存于独立 SQLite（默认 `data/app_checkpoints.db`），键为 `actor:session`；`agent_threads` 行丢失时也能从 checkpoint 恢复上下文；启动时扫描并续跑中断的 `running` 工作流、清理过期审批门与陈旧 checkpoint
 
 ### 流式输出
 
@@ -164,27 +168,45 @@ BM25 + Qdrant 向量 RRF 融合检索，回答带 `[n]` 引用；展开可查看
 
 ### 工程化与可观测
 
-- **Git / CI/CD**：`ci.yml`（SHA-256 自建 checkout → 密钥扫描 → pytest 84 → 离线检索门禁 → 合同规则离线门禁 → 故障助手 fixture/场景隔离门禁 → Docker 构建 + 容器烟雾测试）、`release-image.yml`（tag/手动推 GHCR）、`live-eval.yml`（手动真实模型评测）、Dependabot
+- **Git / CI/CD**：`ci.yml`（SHA-256 自建 checkout → 密钥扫描 → pytest 107 → 离线检索门禁 → 合同规则离线门禁 → 故障助手 fixture/场景隔离门禁 → Docker 构建 + 容器烟雾测试）、`release-image.yml`（tag/手动推 GHCR）、`live-eval.yml`（手动真实模型评测）、Dependabot
 - **请求日志与指标**：`query_logs` 记录 kind（含 `incident`）/ actor / prompt 版本 / mode / status / 模型 / 延迟 / token / 估算费用 / 引用数 / warning / 反馈 / meta；`GET /api/logs`、`GET /api/stats`
 - **Prompt 版本**：`app/prompts.py`：`PROMPT_VERSION=2026-12-21.r1`、`CONTRACT_REVIEW_PROMPT_VERSION=2026-12-21.r2`、`CONTRACT_VALIDATOR_PROMPT_VERSION=2026-12-21.r1`、`INCIDENT_PROMPT_VERSION=2026-12-21.r2`、`INCIDENT_DIAGNOSIS_PROMPT_VERSION=2026-12-21.r2`；可用 `APP_PROMPT_VERSION` 覆盖主版本
 - **评测**：`scripts/run_eval.py` 检索；`scripts/run_contract_eval.py` 合同；`scripts/run_incident_eval.py` 故障助手（`--offline` 固定场景检查 / 默认真实模型评测 / `--gate`）；`scripts/run_answer_eval.py` 可选 LLM-as-judge；`scripts/scan_secrets.py` 密钥扫描
-- **通用**：FastAPI + Swagger `/docs`；**84 个 pytest**；原生 HTML/CSS/JS 单页界面（无外部 CDN）；`start_server.bat`（Windows 双击常驻 8001）
+- **通用**：FastAPI + Swagger `/docs`；**107 个 pytest**；原生 HTML/CSS/JS 单页界面（无外部 CDN）；`start_server.bat`（Windows 双击常驻 8001）
 
-## 最新版本 v1.2.0
+## 最新版本 v1.3.0（P0：可靠性与安全基线）
 
-- **新增「流程自动化」：通用 YAML/JSON DAG 工作流引擎**（`app/workflow_engine.py`，与业务无关）：
-  - **声明式定义**：`workflows/*.yaml`（或 `.json`）描述 `nodes / depends_on / run_if / retries / config`；加载时做结构校验、Kahn 拓扑排序与环检测，按内容哈希生成 `definition_hash` 作为版本指纹
-  - **持久化运行状态**：`workflow_runs` / `workflow_steps` / `workflow_events` 三张表；每次状态迁移写库，步骤保存输入输出快照、尝试次数、耗时与幂等键——不存在「内存里跑一半」
-  - **条件分支与跳过传播**：`condition` 节点输出 `{result, actual}`；`run_if` 守卫控制分支；未选中分支标记 `skipped` 并向下游传播；聚合节点用 `tolerate_skip: true` 显式容忍缺失（未声明容忍的节点遇到被跳过的上游同样跳过）
-  - **重试 + 幂等键**：`retries`（0–5）/ `retry_delay_ms`；每次尝试拿到同一个确定性 `idempotency_key = sha1(run_id + node_id + 上游输出)`，副作用方按键去重（避免重复建单/重复写入）
-  - **人工审批门（HITL）**：`gate` 节点把运行挂起为 `waiting_approval` 并把「等待」本身落库；审批通过后从该节点继续，驳回则终止并跳过下游；换一个进程/引擎实例也能恢复
-  - **失败即终止**：任务失败（重试耗尽）后运行标为 `failed` 并保留原始错误，下游自动 `skipped`
-  - **可观测**：步骤时间线 + 追加式事件日志（`run_created / step_started / step_retry / gate_opened / gate_approved / run_resumed / run_completed …`）
-- **首个业务工作流：合同审查流程**（`workflows/contract_review.yaml`，7 节点）：
-  `parse_contract`（解析条款与规则库）→ `review_contract`（规则 + LLM 审查，`retries: 1`）→ `risk_gate`（高风险数 > 0 ?）→ `legal_approval`（法务复核审批门，角色 `legal_reviewer / approver / admin`）→ 通过后按分支走 `redline`（生成 Word 修订稿）或 `fast_track`（无高风险走快速通道）→ `finalize`（聚合结论，容忍一条分支被跳过）
-- **API 与权限**：`GET /api/workflows`、`GET /api/workflows/{id}`、`POST /api/workflows/{id}/runs`（支持 `idempotency_key`）、`GET /api/workflow-runs`、`GET /api/workflow-runs/{run_id}`、`POST /api/workflow-runs/{run_id}/decision`、`POST /api/workflow-runs/{run_id}/cancel`；运行记录按发起人隔离（`legal_reviewer / approver / admin` 可见全部）；审批角色取自 gate 配置；启动/审批/取消全部写 `audit_log`
-- **前端「流程中心」**：选择合同一键启动 → 左侧运行列表自动刷新 → 右侧步骤时间线（状态、尝试次数、耗时、幂等键、输出快照）→ 审批门卡片直接通过/驳回并填意见 → 事件日志可展开
-- **工程化**：新增 `tests/test_workflows.py` **10 个测试**（环检测/缺失依赖、条件运算符、分支与聚合、重试幂等、失败传播、跨实例恢复审批门、驳回/取消、合同审查高/低风险两条路径、幂等键与参数校验、RBAC 越权与 401/403/409）；pytest 合计 **84 passed**；`contract_review.yaml` 在测试中随引擎加载校验
+> 对应调研报告《下一步优化建议-调研总结-2027-01-02》中的 4 项 P0，全部落地并有测试覆盖（新增 23 个测试，全量 **107 passed**）。
+
+- **P0-1 持久化任务队列 + 独立 worker**（`app/jobs.py` / `app/job_handlers.py`）：
+  - `jobs` 表：`id / kind / payload / status / attempts / max_attempts / run_after / lease_until / lease_owner / idempotency_key / result / last_error`；`enqueue_job` 支持幂等键，重复提交返回原任务
+  - 抢占用 `BEGIN IMMEDIATE`，同一任务只会被一个 worker 拿到；运行中持有**租约**并定时**心跳续租**，worker 崩溃后租约过期即可被其它 worker 接管
+  - 失败按线性退避重试直到 `max_attempts`，最终失败保留 `last_error`；`recover_expired_jobs` 启动时回收孤儿 `running`
+  - 合同异步审查（`contract.review`）与工作流执行/审批后续跑（`workflow.execute`）全部改为「入队 → worker 执行」；进程内 worker 懒启动，外部可 `python -m app.jobs` 单独跑（共享同一 SQLite 队列，支持多 worker）
+  - 测试：幂等入队 / 租约抢占 / 心跳归属 / 过期接管 / 重试与终态失败 / **双 worker 并发 8 任务无重复** / 异步合同审查走队列 / **中断的工作流在重启后自动恢复**（`run_recovery_scheduled`）
+- **P0-2 工作流引擎补硬伤**（`app/workflow_engine.py`）：
+  - 节点级 `timeout_seconds`（0–3600，0 不限）：超时按失败计入重试，错误明确标注「节点执行超时」；`contract_review.yaml` 的审查节点设 300 秒
+  - 审批门 `ttl_seconds`（0–604800）：开启时写入 `expires_at`；到期后步骤置 `expired`、下游 `skipped`、运行 `failed`（事件 `gate_expired`），迟到的审批直接 409；worker 空闲清扫 + 读取路径（列表/详情）都会触发过期检查；合同审批门设 24 小时
+  - 启动恢复：`reset_for_recovery` 将中断的 `running` 步骤退回 `pending`（**退还被中断的尝试次数**，不烧重试预算）；`workflow_service.recover_interrupted` 找出没有活跃任务的 `running/queued` 运行并重新入队
+  - 副作用幂等登记表 `workflow_effects(key UNIQUE, run_id, node_id, kind, result_json)`：`ctx.run_effect(kind, action)` 先落结果再返回，重试/恢复时直接复用已记录结果——即使节点在「副作用已发生、结果未返回」时崩溃也不会重复执行
+  - 测试：超时失败+重试、正常节点不受影响、非法配置拒绝、审批门过期（含迟到审批内联过期）、副作用只执行一次、恢复重置
+- **P0-3 LangGraph 持久化 checkpointer**（`app/checkpointing.py`）：
+  - Agent 与故障助手两张图编译时接入官方 `SqliteSaver`（`langgraph-checkpoint-sqlite`），数据存独立 SQLite（默认 `data/app_checkpoints.db`，`APP_CHECKPOINT_DB_PATH` 可配）
+  - 检查点键规范为 `actor:session`（不同用户同 session 不串）；`invoke(..., durability="sync")` 每个 super-step 同步落库
+  - 崩溃/重启后同一 thread 可继续：即使 `agent_threads` 行被清空，也能从 checkpoint 恢复历史消息
+  - 保留策略：`prune_checkpoints` 删除超过 `APP_CHECKPOINT_RETENTION_DAYS`（默认 30 天）未活动的 thread，每 thread 最多保留 `APP_CHECKPOINT_KEEP_LATEST`（默认 50）个检查点；随启动/每日维护执行
+  - 测试：跨「重启」续聊（清空线程表仍保留上下文）、用户命名空间隔离、故障助手图检查点、裁剪与到期删除
+- **P0-4 账号与密钥基线**：
+  - `APP_SEED_DEMO_USERS` 默认改为 **0**；空库时可用 `APP_ADMIN_USERNAME/APP_ADMIN_PASSWORD` 引导首个管理员，或运行 `python scripts/create_user.py --username admin --password ... --role admin`（支持 `--reset-password`）
+  - 浏览器会话改为 **HttpOnly + SameSite=Lax Cookie**（前端不再写 localStorage、不保存 token）；同时下发非 HttpOnly 的 `app_csrf`，所有 Cookie 鉴权的写请求必须带 `X-CSRF-Token`（双提交，缺失/不匹配 403）；Bearer 客户端不受影响
+  - 账号生命周期：`POST /api/auth/change-password`（校验当前密码 + 策略「≥8 位且含字母和数字」+ 吊销其它会话）、管理员 `GET/POST /api/admin/users`、`/{username}/disable|enable|unlock`；连续失败 `APP_LOGIN_MAX_FAILURES`（5）次锁定 `APP_LOGIN_LOCKOUT_SECONDS`（900 秒），锁定期间正确密码也拒绝并返回 `Retry-After`
+  - 日志脱敏（`app/redact_logs.py`）：审计 payload 与 `query_logs` 落库前屏蔽 `sk-*`、`ghp_*`、Bearer token、`password/api_key/token/secret` 等字段/键值
+  - 留存：`store.prune_old_records` 按 `APP_AUDIT_RETENTION_DAYS`（默认且最低 180 天）、`APP_QUERY_LOG_RETENTION_DAYS`（默认 90 天）清理审计/查询日志与过期会话
+  - 测试：默认无演示账号 + 引导管理员、Cookie/CSRF 双提交与 Bearer 豁免、登录锁定与解锁、改密策略与会话吊销、禁用/启用与越权、脱敏与留存清理
+
+### 上一版本 v1.2.0（流程自动化 · Workflow Automation）
+
+- 通用 YAML/JSON DAG 引擎 `app/workflow_engine.py`：拓扑排序/环检测、条件分支与跳过传播、重试 + 确定性幂等键、人工审批门挂起/恢复、步骤快照与事件日志；合同审查流程（7 节点：解析 → 规则/LLM 审查 → 风险分支 → 法务审批门 → 修订稿/快速通道 → 收尾）；前端「流程中心」；`tests/test_workflows.py` 10 个测试；详见 ROADMAP v1.2
 
 ### 上一版本 v1.1.0（故障助手 · SRE Copilot）
 
@@ -252,7 +274,7 @@ copy .env.example .env          # 可选：填写模型服务与 Key；不填也
 | `carol` | `carol123` | member | engineering | confidential | 普通成员（可处理机密级） |
 | `bob` | `bob123` | member | hr | internal | HR 成员（看不到 engineering 合同/文档与他人故障记录） |
 
-> 已有旧数据库不会自动补建 `legal` 账号（种子只在空用户表时运行）；可停止服务后重建演示库或手工创建。**打不开时**：双击 `start_server.bat`（保持窗口）或重新执行 uvicorn 命令。
+> **v1.3 起演示账号默认关闭**（`.env.example` 为 `APP_SEED_DEMO_USERS=0`）：本地演示请在 `.env` 设置 `APP_SEED_DEMO_USERS=1` 后删除旧库重建，或不开启演示账号而用 `APP_ADMIN_USERNAME/APP_ADMIN_PASSWORD` 或 `python scripts/create_user.py ...` 创建首个管理员。已有旧数据库不会自动补建 `legal` 账号（种子只在空用户表时运行）。**打不开时**：双击 `start_server.bat`（保持窗口）或重新执行 uvicorn 命令。
 
 数据库迁移：启动时自动 `CREATE TABLE IF NOT EXISTS` 并对旧表 `ALTER TABLE ADD COLUMN`（新增 `incident_runs` 表、`agent_threads.evidence_json`、`incident_runs.scenario` 等）。
 
@@ -274,7 +296,13 @@ copy .env.example .env          # 可选：填写模型服务与 Key；不填也
 | `APP_INCIDENT_JSON_RETRIES` | `1` | 故障助手诊断 JSON 解析/调用失败重试次数（0–3） |
 | `APP_INCIDENT_DEFAULT_SCENARIO` | `none` | 问题未点名服务且无线程上下文时使用的模拟场景（`none` 表示全部正常） |
 | `APP_AUTH_REQUIRED` | `1` | 是否启用本地登录鉴权（0 = 匿名管理员演示） |
-| `APP_SEED_DEMO_USERS` | `1` | 空库写入演示账号（生产设 0） |
+| `APP_SEED_DEMO_USERS` | `0` | 空库写入演示账号（v1.3 默认关闭，仅本地演示设 1） |
+| `APP_ADMIN_USERNAME` / `APP_ADMIN_PASSWORD` | 空 | 空库且未开启演示账号时引导首个管理员（密码 ≥8 位含字母和数字） |
+| `APP_LOGIN_MAX_FAILURES` / `APP_LOGIN_LOCKOUT_SECONDS` | `5` / `900` | 连续登录失败锁定阈值与锁定时长 |
+| `APP_COOKIE_SECURE` | `0` | HTTPS 部署时设 1（Cookie 加 Secure） |
+| `APP_AUDIT_RETENTION_DAYS` / `APP_QUERY_LOG_RETENTION_DAYS` | `180` / `90` | 审计日志（最低 180 天）与查询日志保留天数 |
+| `APP_JOB_LEASE_SECONDS` / `APP_JOB_MAX_ATTEMPTS` / `APP_JOB_POLL_INTERVAL` | `60` / `3` / `0.25` | 任务租约、最大尝试次数、worker 轮询间隔 |
+| `APP_CHECKPOINT_DB_PATH` / `APP_CHECKPOINT_RETENTION_DAYS` / `APP_CHECKPOINT_KEEP_LATEST` | 空（`*_checkpoints.db`）/ `30` / `50` | LangGraph 检查点库位置、保留天数、每 thread 保留条数 |
 | `APP_RATE_LIMIT_PER_MINUTE` | `120` | 每用户/每 IP 每分钟请求上限（0 关闭） |
 | `APP_DAILY_REQUEST_LIMIT` / `APP_DAILY_COST_LIMIT` | `0` / `0.0` | 每日请求/费用上限（按 UTC 日，0 不限） |
 | `APP_LLM_PRICE_INPUT_PER_1M` / `APP_LLM_PRICE_OUTPUT_PER_1M` / `APP_COST_CURRENCY` | `0` / `0` / `CNY` | 每百万 token 单价（默认 0 = 只记 token 不计价，未计 Embedding token） |
@@ -320,7 +348,20 @@ curl -s "$BASE/api/workflows" -H "$AUTH"
 curl -s "$BASE/api/workflow-runs/$RUN" -H "$AUTH"
 curl -s -X POST "$BASE/api/workflow-runs/$RUN/decision" -H "$AUTH" -H "Content-Type: application/json" \
   -d '{"approved":true,"note":"同意按审查结论推进"}'
+
+# v1.3 账号与任务：管理员建号 / 禁用 / 解锁，改密，查看任务队列
+curl -s -X POST "$BASE/api/auth/change-password" -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"current_password":"<old>","new_password":"<new >=8 letters+digits>"}'
+curl -s "$BASE/api/admin/users" -H "$ADMIN_AUTH"
+curl -s -X POST "$BASE/api/admin/users/alice/disable" -H "$ADMIN_AUTH"
+curl -s -X POST "$BASE/api/admin/users/alice/unlock" -H "$ADMIN_AUTH"
+curl -s "$BASE/api/jobs" -H "$ADMIN_AUTH"
+# 浏览器 Cookie 客户端：登录后 Cookie 自动保存；写请求需带 X-CSRF-Token（值同 app_csrf Cookie）
+curl -s -c cookies.txt -X POST "$BASE/api/auth/login" -H "Content-Type: application/json" \
+  -d '{"username":"admin","password":"<password>"}'
 ```
+
+独立 worker（可选，与 Web 进程共享同一 SQLite 队列，可多开）：`.venv\Scripts\python -m app.jobs`
 
 故障助手主要接口：
 - `POST /api/incident/chat`（`message`、可选 `thread_id` / `scenario`）
@@ -330,14 +371,16 @@ curl -s -X POST "$BASE/api/workflow-runs/$RUN/decision" -H "$AUTH" -H "Content-T
 
 故障助手响应字段：`answer`、`mode`（`incident_llm|incident_offline_triage|blocked`）、`status`（`diagnosed|ungrounded|pending_confirmation|answered|offline_triage|needs_service|blocked`）、`service`、`scenario`、`severity`、`diagnosis`（`summary/severity/affected_service/hypotheses[]/recommended_actions[]/missing_info/no_fault_evidence/speculative_dropped`）、`evidence[]`（`id/type/tool/title/summary/source/data`）、`tool_trace[]`、`pending_confirmation`、`dropped_ungrounded`、`dropped_speculative`、`run_id`、`thread_id`、`log_id`、`latency_ms`、`input_tokens`、`output_tokens`。
 
-工作流接口：`GET /api/workflows`、`GET /api/workflows/{workflow_id}`、`POST /api/workflows/{workflow_id}/runs`、`GET /api/workflow-runs`、`GET /api/workflow-runs/{run_id}`、`POST /api/workflow-runs/{run_id}/decision`、`POST /api/workflow-runs/{run_id}/cancel`（审批通过后剩余节点在后台线程继续执行，前端轮询 `/api/workflow-runs/{run_id}`）。
+工作流接口：`GET /api/workflows`、`GET /api/workflows/{workflow_id}`、`POST /api/workflows/{workflow_id}/runs`、`GET /api/workflow-runs`、`GET /api/workflow-runs/{run_id}`（含 `effects` 副作用登记）、`POST /api/workflow-runs/{run_id}/decision`、`POST /api/workflow-runs/{run_id}/cancel`（审批通过后剩余节点进入持久任务队列由 worker 继续执行，前端轮询 `/api/workflow-runs/{run_id}`）。
+
+账号/任务接口（v1.3）：`POST /api/auth/change-password`、`GET/POST /api/admin/users`、`POST /api/admin/users/{username}/disable|enable|unlock`（仅管理员）、`GET /api/jobs`（approver/admin，队列计数与任务状态）。
 
 合同接口：`POST/GET /api/contracts`、`GET /api/contracts/{id}`、`POST /api/contracts/{id}/review[?force=]`、`POST /api/contracts/{id}/review/async[?force=]`、`GET /api/contracts/review-jobs/{job_id}[/events]`、`POST /api/contracts/{id}/findings/{fid}/decision`、`GET /api/contracts/{id}/report`、`GET /api/contracts/{id}/redline.docx`、`GET /api/contracts/{id}/diff`、`GET /api/contracts/analytics`、`DELETE /api/contracts/{id}`。
 
 ## 测试与评测
 
 ```bash
-.venv\Scripts\python -m pytest -q                       # 84 passed
+.venv\Scripts\python -m pytest -q                       # 107 passed
 .venv\Scripts\python scripts\scan_secrets.py             # 密钥扫描：0 hit
 
 # 故障助手：离线 fixture + 场景隔离门禁（CI 使用）；真实模型评测
@@ -352,7 +395,7 @@ curl -s -X POST "$BASE/api/workflow-runs/$RUN/decision" -H "$AUTH" -H "Content-T
 .venv\Scripts\python scripts\run_eval.py --top-k 3 --gate --min-hit1 0.85 --min-hitk 0.95 --min-mrr 0.90
 ```
 
-测试覆盖（84 个）：解析/切块/检索/Embedding/HTTP stub 端到端、可观测性、Agent（工具/确认/幂等/过期/限额/降级/多轮/确认续跑/SSE）、安全（登录/401/RBAC/ACL/注入/限流/预算）、合同（条款解析/逐字引用/一致性/实体/PII/校验员/JSON 重试/可执行修订/修订稿/缓存/异步/diff/法务权限/统计），**故障助手 11 个测试**（遥测 fixture 异常与过滤、证据化诊断与持久化、不存在的证据编号丢弃 / 全部无证据 `ungrounded`、正常指标对照、离线初筛、需审批确认建单与幂等、模型漏调时自动生成待确认工单、API 权限/越权审计/复盘导出/遥测接口、注入拦截、工具错误与输出字符预算、正常指标下推测性假设丢弃），以及**流程自动化 10 个测试**（环检测与缺失依赖、条件运算符、分支与 `tolerate_skip` 聚合、重试复用幂等键、失败传播、审批门跨实例恢复/驳回/取消、合同审查高风险与低风险两条路径、幂等键/取消/参数校验、RBAC 越权与 401/403/409）。
+测试覆盖（107 个）：解析/切块/检索/Embedding/HTTP stub 端到端、可观测性、Agent（工具/确认/幂等/过期/限额/降级/多轮/确认续跑/SSE）、安全（登录/401/RBAC/ACL/注入/限流/预算）、合同（条款解析/逐字引用/一致性/实体/PII/校验员/JSON 重试/可执行修订/修订稿/缓存/异步/diff/法务权限/统计），**故障助手 11 个测试**（遥测 fixture 异常与过滤、证据化诊断与持久化、不存在的证据编号丢弃 / 全部无证据 `ungrounded`、正常指标对照、离线初筛、需审批确认建单与幂等、模型漏调时自动生成待确认工单、API 权限/越权审计/复盘导出/遥测接口、注入拦截、工具错误与输出字符预算、正常指标下推测性假设丢弃），**流程自动化 10 个测试**（环检测与缺失依赖、条件运算符、分支与 `tolerate_skip` 聚合、重试复用幂等键、失败传播、审批门跨实例恢复/驳回/取消、合同审查高风险与低风险两条路径、幂等键/取消/参数校验、RBAC 越权与 401/403/409），以及 **v1.3 P0 的 23 个测试**：`test_p0_jobs.py`（幂等入队、租约与心跳、过期接管、启动回收、重试与终态、双 worker 无重复、异步合同审查走队列、中断工作流重启恢复）、`test_p0_workflow.py`（节点超时失败重试、配置校验、审批门 TTL 过期与迟到审批、副作用只执行一次、恢复重置）、`test_p0_checkpointing.py`（跨重启从 checkpoint 续聊、用户命名空间、故障助手图检查点、裁剪与到期）、`test_p0_security.py`（默认无演示账号与引导管理员、Cookie+CSRF、锁号与解锁、改密与会话吊销、禁用启用、脱敏与留存）。
 
 ### 故障助手真实模型评测（2026-12-21，`qwen-plus`，8 个案例）
 
@@ -390,13 +433,15 @@ contract-review-agent/
 │  ├─ incident_data.py   # 场景隔离模拟遥测（7 服务 / 8 场景：指标、日志、变更）
 │  ├─ agent_service.py   # 通用工具 Agent（search_knowledge / get_ticket / create_ticket）
 │  ├─ workflow_engine.py / workflow_service.py  # 通用 DAG 引擎 + 合同审查处理器与运行管理
-│  ├─ contracts.py / redaction.py / redline_docx.py / prompts.py / config.py
+│  ├─ jobs.py / job_handlers.py   # 持久任务队列（租约抢占/心跳/恢复）+ worker 与启动恢复
+│  ├─ checkpointing.py            # LangGraph SqliteSaver 检查点、actor:session 键、留存清理
+│  ├─ redact_logs.py / redaction.py / redline_docx.py / prompts.py / config.py
 │  ├─ security.py / guardrails.py / rate_limit.py / observability.py
 │  ├─ ingest.py / parsers.py / chunking.py / text.py / embeddings.py / vector_store.py
 │  ├─ index.py / retrieval.py / query_service.py / generation.py
 │  ├─ store.py           # users/sessions/documents/chunks/meta/tickets/pending_actions/agent_threads/
 │  │                     # audit_log/query_logs/contracts*/contract_review_jobs/incident_runs/
-│  │                     # workflow_runs/workflow_steps/workflow_events
+│  │                     # workflow_runs/workflow_steps/workflow_events/workflow_effects/jobs
 │  └─ static/index.html  # 登录、Agent/RAG/合同审核/故障助手/流程中心 五模式
 ├─ workflows/contract_review.yaml    # 合同审查流程 DAG（7 节点：解析→审查→风险分支→审批门→修订稿/快速通道→收尾）
 ├─ playbooks/purchase_service.json   # 采购/服务合同：10 规则 + 3 启发式 + 4 一致性检查（v2026-12-21.r2）
@@ -409,7 +454,7 @@ contract-review-agent/
 ├─ scripts/                          # seed_samples.py / run_eval.py / run_contract_eval.py /
 │                                    # run_incident_eval.py / run_answer_eval.py / reindex.py / scan_secrets.py
 ├─ docs/screenshots/                 # 10 张界面截图（含流程中心审批门与完成视图）
-├─ tests/                            # 84 个 pytest（含 test_incident.py 11 个、test_workflows.py 10 个）
+├─ tests/                            # 107 个 pytest（含 test_incident.py 11 个、test_workflows.py 10 个、test_p0_*.py 23 个）
 ├─ .github/workflows/                # ci.yml（密钥扫描 + 74 tests + 三套离线门禁 + Docker 烟雾）/ release-image / live-eval
 ├─ Dockerfile（COPY app/playbooks/sample_*/scripts/eval/workflows）/ docker-compose.yml / .dockerignore / .env.example / start_server.bat
 └─ README.md / ROADMAP.md / JD-GAP-ANALYSIS.md
@@ -430,6 +475,9 @@ contract-review-agent/
 - **挂起不是阻塞线程**：审批门把「等待」写成持久状态（`waiting_approval` + `waiting` 步骤），审批后从该节点继续；测试里用全新 Engine 实例验证「换进程也能恢复」。
 - **重试必须配幂等键**：每次尝试使用同一确定性 `idempotency_key`，副作用方按键去重——没有幂等的重试只会重复建单。
 - **失败与跳过显式传播**：失败节点使运行 `failed`、下游 `skipped`；分支未选中同样 `skipped`；聚合节点必须 `tolerate_skip: true` 才允许部分分支缺失。
+- **队列用数据库而不是线程**（v1.3）：SQLite `jobs` 表 + `BEGIN IMMEDIATE` 抢占 + 租约/心跳，在当前量级足够且无需额外中间件；失败按退避重试，崩溃由租约过期兜底；同时保留「进程内 worker 懒启动」和「独立 worker 进程」两种形态。
+- **副作用幂等与节点重试分离**（v1.3）：节点重试仍用确定性 `idempotency_key`；真正有副作用的动作再包一层 `ctx.run_effect`，结果先落 `workflow_effects` 再返回，保证「做了但没来得及记录/返回」的崩溃恢复后不会重放。
+- **Cookie + CSRF 而不是 localStorage**（v1.3）：浏览器会话放 HttpOnly Cookie，JS 拿不到令牌；写请求用非 HttpOnly 的 CSRF Cookie 做双提交头校验；curl/Swagger 等 Bearer 客户端继续可用且不依赖 CSRF。
 
 ## 当前限制（诚实说明）
 
@@ -441,11 +489,12 @@ contract-review-agent/
 - **复盘是草稿**：`postmortem` 仅根据本次运行生成，待人工补充影响范围、时间线与改进项；导出格式为 Markdown，没有 DOCX/PDF 模板。
 - **合同规则库有限**：仅采购/服务与 NDA 两套合成规则库，未经法务审核，不构成法律意见；真实评测仍有 4 个规则级额外发现（过度报告）。
 - **合同解析与脱敏为启发式**：PDF 无 OCR，扫描件/复杂表格弱；PII 仅覆盖身份证/银行卡/手机号/邮箱；修订稿不保留原样式，批注类仅附录。
-- **工作流引擎为单进程同步顺序执行**：节点逐个执行，无线程池/持久化队列、无并行 fan-out、无循环/子工作流节点；后台运行依赖进程内线程，进程重启会遗留 `running` 状态的运行（没有恢复扫描器，需要重新发起）；没有节点级超时。
-- **审批门无超时与通知**：gate 没有 TTL、自动升级、提醒或邮件/IM 通知，等待中的运行只能人工通过/驳回/取消；没有 Webhook/定时触发、可视化画布、运行回放 UI（事件日志只能查看），前端通过 1.5 秒轮询而非 SSE 更新。
+- **工作流引擎为单进程同步顺序执行**：节点逐个执行，无并行 fan-out、无循环/子工作流节点；节点超时基于 Python 线程 `join` 判定，**超时后底层线程无法被强杀**（仅标记该次尝试失败并允许重试，副作用需用 `ctx.run_effect` 去重）；执行耗时为单节点粒度。
+- **审批门仍无通知与升级**：TTL 到期会把运行标为失败并跳过下游，但没有到期前提醒、自动升级或邮件/IM 通知；没有 Webhook/定时触发、可视化画布、运行回放 UI（事件日志只能查看），前端通过 1.5 秒轮询而非 SSE 更新。
 - **只有一条真实业务工作流**：引擎是通用的，但目前只接入 `contract_review`；合同节点复用既有 `run_contract_review`（默认命中缓存，`force` 才重算），并未把规则、LLM、校验、修订稿拆成独立节点，步骤粒度为「规则+LLM 审查」一级；`redline` 节点只计算修订稿字节与哈希，下载仍走既有合同接口；`fast_track` 只是流程分支标记，没有真的跳过法务复核。
-- **身份与权限为本地实现**：无 SSO/OIDC/MFA/改密；演示账号密码公开，上线前必须 `APP_SEED_DEMO_USERS=0` 并改密；单租户部门/密级 ACL；故障记录只按创建人/审批角色隔离，未做部门级 ACL。
-- **异步任务与缓存是单进程级**：合同异步审查为进程内线程，重启会遗留 `running` 任务；限流不跨进程；合同缓存不按租户隔离。
+- **身份与权限为本地实现**：已有改密/禁用/锁定/引导管理员，但仍无 SSO/OIDC/MFA、无邮件找回、无密码历史；演示账号默认关闭，但若开启则密码仍是公开的；登录锁定为账号维度（可能被用来对已知用户名做拒绝服务）；Bearer token 仍通过登录响应返回（供脚本/Swagger 使用），浏览器端只用 HttpOnly Cookie；单租户部门/密级 ACL。
+- **任务队列的单机边界**：队列是 SQLite 单库，适合单机多 worker；worker 崩溃后要等租约过期（默认 60 秒）才被接管；没有优先级队列、定时调度器和死信人工重放 UI；超时线程无法强杀可能继续占用模型调用；限流仍为进程内、不跨进程；合同缓存不按租户隔离。
+- **检查点为单机 SQLite**：`SqliteSaver` 与 Web 进程同机存储，多机部署需换 `PostgresSaver`；`durability=sync` 会增加每次 super-step 的写盘但不保证外部副作用；检查点里的对话历史未加密，按 30 天留存清理。
 - **验证边界**：真实模型仅实测 DashScope `text-embedding-v4` + `qwen-plus`；远程 Qdrant、`docker-compose.yml`、`release-image.yml`（GHCR）、`live-eval.yml`（需仓库 Secret）尚未实际触发；CI 的 Docker 构建与容器烟雾测试在 GitHub Runner 上通过；本机没有 Docker。
 - **未做能力**：真实工单/ITSM/法务系统 API 或 MCP 集成；法规/标准条款检索；Word 插件/OnlyOffice；OCR/Docling；Rerank；Ragas/DeepEval、Langfuse/OTel；真实用户试点与真实合同。
 
@@ -455,7 +504,8 @@ contract-review-agent/
 - **故障评测扩容**：30–50 个故障场景（含级联、干扰项、噪音日志、超长输出）、人工标注根因与必需证据，测 per-case precision/recall 与误报率；固定回归集
 - **处置闭环**：经人工审批的回滚/重启建议（先 mock 为 pending action，再对接发布系统），工单与 incident_run 关联、更新与关闭
 - **合同主线**：真实脱敏合同与法务共建规则库（劳动/租赁/SaaS/股权），规则版本审签，CUAD/LegalBench 样本，DOCX 批注与版本管理 UI
-- **流程平台化**：把故障助手处置（回滚/重启/扩容）做成「诊断 → 人工审批 → 执行 pending action」工作流；补齐并行/子工作流/循环节点、持久化执行队列与崩溃恢复扫描、审批门超时与通知、Webhook/定时触发、运行回放与可视化画布；合同流程拆细为规则/LLM/校验/修订稿独立节点
+- **流程平台化**：把故障助手处置（回滚/重启/扩容）做成「诊断 → 人工审批 → 执行 pending action」工作流；补齐并行/子工作流/循环节点、审批门到期前提醒与升级通知、Webhook/定时触发、运行回放与可视化画布、任务优先级/死信重放；合同流程拆细为规则/LLM/校验/修订稿独立节点
+- **检索与评测（P1）**：reranker、结构感知分块与 Docling、RAGAS/DeepEval 与 Agent 轨迹评测上 CI、OTel GenAI 追踪
 - **平台化**：OIDC/SSO、中央密钥管理、集中不可篡改审计、Langfuse/OTel、任务队列与多实例、Embedding/合同/故障成本预算告警
 
 详见 `ROADMAP.md` 与 `JD-GAP-ANALYSIS.md`。

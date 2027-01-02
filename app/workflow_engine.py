@@ -27,10 +27,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -41,7 +42,7 @@ from .config import Settings
 
 TERMINAL_RUN_STATUSES = {"completed", "failed", "rejected", "cancelled"}
 ACTIVE_RUN_STATUSES = {"queued", "running", "waiting_approval"}
-TERMINAL_STEP_STATUSES = {"succeeded", "failed", "skipped", "rejected", "cancelled"}
+TERMINAL_STEP_STATUSES = {"succeeded", "failed", "skipped", "rejected", "cancelled", "expired"}
 NODE_TYPES = {"task", "condition", "gate"}
 DEFAULT_GATE_ROLES = ("legal_reviewer", "approver", "admin")
 _ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,48}$")
@@ -250,6 +251,14 @@ def validate_definition(raw: dict, *, source: str = "") -> dict:
             raise WorkflowDefinitionError(f"节点 {node_id} 的 retries 需要是 0-5 的整数")
         if not isinstance(retry_delay_ms, int) or not 0 <= retry_delay_ms <= 30000:
             raise WorkflowDefinitionError(f"节点 {node_id} 的 retry_delay_ms 需要是 0-30000 的整数")
+        timeout_seconds = item.get("timeout_seconds", 0) or 0
+        if isinstance(timeout_seconds, bool) or not isinstance(timeout_seconds, (int, float)) or not 0 <= timeout_seconds <= 3600:
+            raise WorkflowDefinitionError(f"节点 {node_id} 的 timeout_seconds 需要是 0-3600 的数字（0 表示不限制）")
+        ttl_seconds = 0
+        if node_type == "gate":
+            ttl_seconds = config.get("ttl_seconds", 0) or 0
+            if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, (int, float)) or not 0 <= ttl_seconds <= 604800:
+                raise WorkflowDefinitionError(f"审批门 {node_id} 的 config.ttl_seconds 需要是 0-604800 的数字（0 表示不超时）")
         nodes.append(
             {
                 "id": node_id,
@@ -261,6 +270,8 @@ def validate_definition(raw: dict, *, source: str = "") -> dict:
                 "tolerate_skip": bool(item.get("tolerate_skip", False)),
                 "retries": retries,
                 "retry_delay_ms": retry_delay_ms,
+                "timeout_seconds": float(timeout_seconds),
+                "ttl_seconds": float(ttl_seconds),
                 "handler": str(handler).strip() if handler else None,
                 "config": config,
             }
@@ -342,11 +353,49 @@ def public_definition(definition: dict) -> dict:
                 "has_guard": node["run_if"] is not None,
                 "tolerate_skip": node["tolerate_skip"],
                 "retries": node["retries"],
+                "timeout_seconds": node.get("timeout_seconds", 0),
+                "ttl_seconds": node.get("ttl_seconds", 0),
                 "handler": node["handler"],
             }
             for node in definition["nodes"]
         ],
     }
+
+
+def _shift_iso(started_at: str, seconds: float) -> str:
+    try:
+        base = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
+    except ValueError:
+        base = datetime.now(timezone.utc)
+    return (base + timedelta(seconds=float(seconds))).isoformat(timespec="milliseconds")
+
+
+def _call_with_timeout(handler: Callable[[Any], Any], context: Any, timeout_seconds: float) -> Any:
+    """Run ``handler(context)`` and raise TimeoutError if it exceeds the budget.
+
+    Python threads cannot be forcibly killed, so on timeout the calling attempt
+    is failed (and may be retried) while the abandoned thread is left as a daemon;
+    handlers with side effects should wrap them in ``ctx.run_effect`` so a late
+    completion cannot duplicate work.
+    """
+    if not timeout_seconds or timeout_seconds <= 0:
+        return handler(context)
+    box: dict[str, Any] = {}
+
+    def _target() -> None:
+        try:
+            box["result"] = handler(context)
+        except BaseException as exc:  # noqa: BLE001 - re-raised in caller thread
+            box["error"] = exc
+
+    worker = threading.Thread(target=_target, name=f"wf-node-{context.node.get('id')}", daemon=True)
+    worker.start()
+    worker.join(float(timeout_seconds))
+    if worker.is_alive():
+        raise TimeoutError(f"节点执行超时: 超过 {int(timeout_seconds)} 秒")
+    if "error" in box:
+        raise box["error"]
+    return box.get("result")
 
 
 @dataclass
@@ -367,6 +416,32 @@ class NodeContext:
     def output_of(self, node_id: str) -> dict:
         value = self.outputs.get(node_id)
         return value if isinstance(value, dict) else {}
+
+    def effect_key(self, kind: str) -> str:
+        return f"{self.idempotency_key}:{kind}"
+
+    def run_effect(self, kind: str, action: Callable[[], dict]) -> dict:
+        """Run a side effect at most once per (run, node, upstream outputs, kind).
+
+        The result is persisted in ``workflow_effects`` before returning. A retry
+        (same attempt or after a crash/restart) reuses the recorded result instead
+        of invoking ``action`` again, giving durable idempotency for side effects
+        such as creating a ticket or posting an approval.
+        """
+        key = self.effect_key(kind)
+        existing = store.get_workflow_effect(self.engine.db_path, key)
+        if existing is not None:
+            return existing.get("result") if isinstance(existing.get("result"), dict) else {}
+        result = action()
+        if result is None:
+            result = {}
+        if not isinstance(result, dict):
+            result = {"value": result}
+        stored = store.record_workflow_effect(
+            self.engine.db_path, key, str(self.run.get("id") or ""), self.node["id"], kind, result
+        )
+        value = stored.get("result")
+        return value if isinstance(value, dict) else result
 
 
 class WorkflowEngine:
@@ -576,7 +651,17 @@ class WorkflowEngine:
         if not waiting:
             raise WorkflowStateError("没有待处理的审批节点")
         step = waiting[0]
-        prompt = (step.get("approval") or {}).get("prompt") or ""
+        approval_meta = step.get("approval") or {}
+        expires_at = approval_meta.get("expires_at")
+        if expires_at:
+            try:
+                expired = datetime.fromisoformat(str(expires_at).replace("Z", "+00:00")) <= datetime.now(timezone.utc)
+            except ValueError:
+                expired = False
+            if expired:
+                self._expire_gate(run_id, step, expires_at)
+                raise WorkflowStateError(f"审批节点 {step['node_id']} 已超时过期（{expires_at}）")
+        prompt = approval_meta.get("prompt") or ""
         now = _now_iso()
         decision = {
             "approved": bool(approved),
@@ -644,6 +729,83 @@ class WorkflowEngine:
         )
         return store.get_workflow_run(self.db_path, run_id) or run
 
+    def expire_gates(self, *, now: datetime | None = None) -> list[str]:
+        """Fail runs whose approval gate passed its TTL; returns expired run ids.
+
+        Called by the worker sweep and by read paths (list/detail) so that a
+        waiting run never lingers past its deadline even without background load.
+        """
+        current = now or datetime.now(timezone.utc)
+        expired_runs: list[str] = []
+        for run in store.list_workflow_runs(self.db_path, status="waiting_approval", limit=500):
+            steps = store.list_workflow_steps(self.db_path, run["id"])
+            for step in steps:
+                if step["status"] != "waiting":
+                    continue
+                expires_at = (step.get("approval") or {}).get("expires_at")
+                if not expires_at:
+                    continue
+                try:
+                    deadline = datetime.fromisoformat(str(expires_at).replace("Z", "+00:00"))
+                except ValueError:
+                    continue
+                if deadline <= current:
+                    self._expire_gate(run["id"], step, expires_at)
+                    expired_runs.append(run["id"])
+                    break
+        return expired_runs
+
+    def _expire_gate(self, run_id: str, step: dict, expires_at: str) -> None:
+        """Terminal state for a gate whose TTL elapsed: step expired, run failed."""
+        now = _now_iso()
+        approval = dict(step.get("approval") or {})
+        approval["expired_at"] = now
+        store.update_workflow_step(
+            self.db_path, run_id, step["node_id"],
+            status="expired", error=f"审批超时未处理（截止 {expires_at}）",
+            approval_json=approval, finished_at=now,
+        )
+        store.add_workflow_event(
+            self.db_path, run_id, "gate_expired", step["node_id"], {"expires_at": expires_at}
+        )
+        definition = self.get_definition(
+            (store.get_workflow_run(self.db_path, run_id) or {}).get("workflow_id") or ""
+        )
+        self._skip_pending(run_id, definition["order"], f"审批节点 {step['node_id']} 超时，流程终止")
+        error = f"审批节点 {step['node_id']} 超时未处理（截止 {expires_at}）"
+        store.update_workflow_run(
+            self.db_path, run_id, status="failed", waiting_node=None, current_node=None,
+            error=error[:500], finished_at=now,
+        )
+        store.add_workflow_event(self.db_path, run_id, "run_failed", step["node_id"], {"error": error[:400]})
+
+    def reset_for_recovery(self, run_id: str) -> dict | None:
+        """Put an interrupted run (status running/queued) back into a runnable state.
+
+        Steps stuck in ``running`` are reset to ``pending`` (attempt counters are
+        preserved; ``ctx.run_effect`` dedupes side effects). Returns the run or
+        ``None`` when it is no longer active.
+        """
+        run = store.get_workflow_run(self.db_path, run_id)
+        if run is None:
+            return None
+        if run["status"] not in {"queued", "running"}:
+            return run
+        now = _now_iso()
+        for step in store.list_workflow_steps(self.db_path, run_id):
+            if step["status"] == "running":
+                # The interrupted attempt did not fail on its own, so refund it
+                # rather than burning the retry budget (side effects are deduped
+                # by ``ctx.run_effect``).
+                store.update_workflow_step(
+                    self.db_path, run_id, step["node_id"],
+                    status="pending", attempts=max(0, int(step.get("attempts") or 0) - 1),
+                    error=None, finished_at=None,
+                )
+        store.update_workflow_run(self.db_path, run_id, status="queued", current_node=None)
+        store.add_workflow_event(self.db_path, run_id, "run_recovery_scheduled", payload={"at": now})
+        return store.get_workflow_run(self.db_path, run_id)
+
     def cancel(self, run_id: str, *, actor: str = "system", reason: str = "已取消") -> dict:
         run = store.get_workflow_run(self.db_path, run_id)
         if run is None:
@@ -694,11 +856,18 @@ class WorkflowEngine:
                 return self._fail_step(run_id, node, f"审批提示模板字段不存在: {exc}", started)
             roles = [str(role) for role in (config.get("roles") or DEFAULT_GATE_ROLES)]
             approval = {"prompt": prompt, "roles": roles, "opened_at": started_at}
+            ttl = float(node.get("ttl_seconds") or 0)
+            if ttl > 0:
+                approval["ttl_seconds"] = ttl
+                approval["expires_at"] = (
+                    datetime.now(timezone.utc) + timedelta(seconds=ttl)
+                ).isoformat(timespec="milliseconds")
             store.update_workflow_step(
                 self.db_path, run_id, node["id"], status="waiting", approval_json=approval, started_at=started_at
             )
             store.add_workflow_event(
-                self.db_path, run_id, "gate_opened", node["id"], {"prompt": prompt, "roles": roles}
+                self.db_path, run_id, "gate_opened", node["id"],
+                {"prompt": prompt, "roles": roles, "expires_at": approval.get("expires_at")},
             )
             return "waiting"
         if node_type == "condition":
@@ -741,7 +910,7 @@ class WorkflowEngine:
             try:
                 if handler is None:
                     raise WorkflowError(f"未注册的节点处理器: {handler_name or '(empty)'}")
-                output = handler(context)
+                output = _call_with_timeout(handler, context, node.get("timeout_seconds") or 0)
                 if output is None:
                     output = {}
                 if not isinstance(output, dict):

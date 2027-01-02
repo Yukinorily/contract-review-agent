@@ -19,7 +19,7 @@ from typing import Any, Callable, TypedDict
 import httpx
 from langgraph.graph import END, START, StateGraph
 
-from . import incident_data, observability, security, store
+from . import checkpointing, incident_data, observability, security, store
 from .agent_service import call_llm_with_tools
 from .config import Settings
 from .contracts import parse_review_json
@@ -614,6 +614,7 @@ def build_incident_graph(
     acl: dict | None = None,
     user: dict | None = None,
     thread_id: str | None = None,
+    checkpointer: Any | None = None,
 ):
     acl = acl or {"is_admin": True, "departments": None, "classifications": None}
 
@@ -1212,7 +1213,7 @@ def build_incident_graph(
     builder.add_conditional_edges("agent", route_after_agent, {"tools": "tools", "diagnose": "diagnose", END: END})
     builder.add_conditional_edges("tools", route_after_tools, {"agent": "agent", "diagnose": "diagnose", END: END})
     builder.add_edge("diagnose", END)
-    return builder.compile()
+    return builder.compile(checkpointer=checkpointer) if checkpointer is not None else builder.compile()
 
 
 def SERVICE_ORDER() -> list[str]:
@@ -1434,6 +1435,13 @@ def _load_thread(
             if not messages or messages[0].get("role") != "system":
                 messages = [{"role": "system", "content": build_system_prompt()}] + messages
             return messages, list(existing["citations"]), list(existing.get("evidence") or [])
+        # P0-3 fallback: rebuild from the durable LangGraph checkpoint.
+        values = checkpointing.load_checkpoint_values(settings, actor, thread_id)
+        if values and isinstance(values.get("messages"), list) and values["messages"]:
+            messages = list(values["messages"])
+            if not messages or messages[0].get("role") != "system":
+                messages = [{"role": "system", "content": build_system_prompt()}] + messages
+            return messages, list(values.get("citations") or []), list(values.get("evidence") or [])
     return [{"role": "system", "content": build_system_prompt()}], [], []
 
 
@@ -1708,6 +1716,7 @@ def run_incident(
             prefetch_target = mentioned_service
         elif resolved_scenario in incident_data.SERVICES:
             prefetch_target = resolved_scenario
+    checkpointer = checkpointing.get_checkpointer(settings) if thread_id else None
     graph = build_incident_graph(
         settings,
         provider,
@@ -1721,7 +1730,13 @@ def run_incident(
         acl=acl,
         user=user,
         thread_id=thread_id,
+        checkpointer=checkpointer,
     )
+    graph_config: dict = {"recursion_limit": settings.agent_max_steps * 3 + 12}
+    if checkpointer is not None:
+        graph_config = checkpointing.checkpoint_config(
+            settings, actor, thread_id or "", recursion_limit=settings.agent_max_steps * 3 + 12
+        )
     initial: IncidentState = {
         "messages": messages,
         "steps": 0,
@@ -1740,7 +1755,10 @@ def run_incident(
         "llm_calls": 0,
     }
     try:
-        final_state = graph.invoke(initial, config={"recursion_limit": settings.agent_max_steps * 3 + 12})
+        if checkpointer is not None:
+            final_state = graph.invoke(initial, config=graph_config, durability="sync")
+        else:
+            final_state = graph.invoke(initial, config=graph_config)
     except Exception as exc:  # noqa: BLE001 - degrade to offline evidence triage
         reason = f"故障助手执行失败，已降级为离线规则初筛：{type(exc).__name__}: {str(exc)[:140]}"
         result = _offline_triage(

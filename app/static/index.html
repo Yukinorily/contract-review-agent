@@ -283,7 +283,7 @@
   <div id="loginScreen" class="login-screen">
     <form id="loginForm" class="login-card">
       <h2>企业知识库与合同审核平台</h2>
-      <div class="login-sub">v1.2.0 · 本地账号登录 · RBAC · 合同审核 · 故障助手 (SRE Copilot) · 流程自动化 (Workflow)</div>
+      <div class="login-sub">v1.3.0 · 本地账号登录（HttpOnly Cookie + CSRF）· RBAC · 合同审核 · 故障助手 (SRE Copilot) · 流程自动化 (Workflow)</div>
       <label>用户名<input id="loginUser" autocomplete="username" placeholder="如 alice" /></label>
       <label>密码<input id="loginPass" type="password" autocomplete="current-password" placeholder="演示密码见下方" /></label>
       <button class="btn" type="submit" id="loginBtn">登录</button>
@@ -305,7 +305,7 @@
         <div class="logo">KB</div>
         <div>
           <h1>企业知识库与合同审核平台</h1>
-          <div class="subtitle">Agent + RAG + 合同审核 + 故障助手 + 流程自动化 v1.2.0 · DAG 工作流/审批门/重试幂等 · 证据驱动诊断 · 合同修订稿/复核 · 日志/成本</div>
+          <div class="subtitle">Agent + RAG + 合同审核 + 故障助手 + 流程自动化 v1.3.0 · 持久任务队列/检查点 · DAG 工作流/审批门 TTL/节点超时/崩溃恢复 · 证据驱动诊断 · 合同修订稿/复核</div>
         </div>
       </div>
       <div class="header-right">
@@ -446,12 +446,11 @@
         </div>
       </main>
     </div>
-    <div class="footnote">v1.2.0 · 合同审核仅作初审辅助不构成法律意见 · 故障助手遥测为模拟数据，诊断辅助人工确认 · 流程自动化：审批门/写操作需法务复核人或审批人确认</div>
+    <div class="footnote">v1.3.0 · 合同审核仅作初审辅助不构成法律意见 · 故障助手遥测为模拟数据，诊断辅助人工确认 · 流程自动化：审批门/写操作需法务复核人或审批人确认</div>
   </div>
 
   <script>
-    const TOKEN_KEY = "cr_token";
-    const state = { docs: [], busy: false, health: null, mode: "agent", token: localStorage.getItem(TOKEN_KEY) || "", user: null, threadId: newThreadId(), incidentThreadId: newThreadId(), contracts: [], currentContractId: null, contractDetail: null, contractBusy: false, contractDiff: null, workflowRuns: [], currentRunId: null, runDetail: null, workflows: [], wfBusy: false, wfPolling: false, wfPollTimer: null };
+    const state = { docs: [], busy: false, health: null, mode: "agent", authed: false, user: null, threadId: newThreadId(), incidentThreadId: newThreadId(), contracts: [], currentContractId: null, contractDetail: null, contractBusy: false, contractDiff: null, workflowRuns: [], currentRunId: null, runDetail: null, workflows: [], wfBusy: false, wfPolling: false, wfPollTimer: null };
     const STANCE_LABELS = { party_a: "甲方视角", party_b: "乙方视角" };
     const SEVERITY_LABELS = { high: "高风险", medium: "中风险", low: "低风险" };
     const DECISION_LABELS = { pending: "待复核", accepted: "已接受", rejected: "已驳回" };
@@ -474,25 +473,40 @@
         .replaceAll('"', "&quot;").replaceAll("'", "&#039;");
     }
 
-    function authHeaders(extra = {}) {
+    function getCookie(name) {
+      const parts = document.cookie ? document.cookie.split("; ") : [];
+      for (const part of parts) {
+        const idx = part.indexOf("=");
+        if (idx > -1 && part.slice(0, idx) === name) return decodeURIComponent(part.slice(idx + 1));
+      }
+      return "";
+    }
+
+    function authHeaders(extra = {}, method = "GET") {
       const headers = Object.assign({}, extra);
-      if (state.token) headers.Authorization = `Bearer ${state.token}`;
+      // Session lives in an HttpOnly cookie; state-changing requests echo the
+      // non-HttpOnly CSRF cookie in X-CSRF-Token (double submit).
+      if (!["GET", "HEAD", "OPTIONS"].includes(String(method || "GET").toUpperCase())) {
+        const csrf = getCookie("app_csrf");
+        if (csrf) headers["X-CSRF-Token"] = csrf;
+      }
       return headers;
     }
 
     function clearAuth() {
-      state.token = "";
+      state.authed = false;
       state.user = null;
-      localStorage.removeItem(TOKEN_KEY);
     }
 
     async function api(path, options = {}) {
+      const method = (options.method || "GET").toUpperCase();
       const response = await fetch(path, Object.assign({}, options, {
-        headers: authHeaders(options.headers || {}),
+        credentials: "same-origin",
+        headers: authHeaders(options.headers || {}, method),
       }));
       let payload = null;
       try { payload = await response.json(); } catch (_) { /* ignore */ }
-      if (response.status === 401 && state.token && !path.startsWith("/api/auth/")) {
+      if (response.status === 401 && state.authed && !path.startsWith("/api/auth/")) {
         clearAuth();
         showLogin("登录已过期，请重新登录");
         throw new Error("登录已过期，请重新登录");
@@ -1672,6 +1686,11 @@
         ? ""
         : "当前使用 local_hash 演示向量（仅词面匹配，非语义）；配置真实 Embedding 后重启会自动重建索引";
       $("chunkMeta").textContent = `${health.corpus.documents} 篇文档 · ${health.corpus.chunks} 个文本块`;
+      const demoBlock = document.querySelector(".demo-accounts");
+      if (demoBlock) {
+        const demoNames = (health.governance && health.governance.demo_users) || [];
+        demoBlock.style.display = demoNames.length ? "" : "none";
+      }
     }
 
     function selectedFiles() {
@@ -1810,13 +1829,14 @@
       try {
         const response = await fetch("/api/auth/login", {
           method: "POST",
+          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ username, password }),
         });
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.detail || `登录失败（${response.status}）`);
-        state.token = data.token || "";
-        if (state.token) localStorage.setItem(TOKEN_KEY, state.token);
+        // Session cookie is HttpOnly (not readable by JS); nothing stored in localStorage.
+        state.authed = true;
         $("loginPass").value = "";
         showApp(data.user);
         await initAppData();
@@ -1838,12 +1858,9 @@
     }
 
     async function checkSession() {
-      if (!state.token) {
-        showLogin();
-        return false;
-      }
       try {
         const me = await api("/api/auth/me");
+        state.authed = true;
         showApp(me.user || { username: "匿名", role: "admin", department: "-", clearance: "-", anonymous: true });
         return true;
       } catch (_) {

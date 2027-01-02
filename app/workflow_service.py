@@ -7,7 +7,7 @@ used by the HTTP API: start, inspect, approve/reject a gate, cancel, list.
 from __future__ import annotations
 
 import hashlib
-import threading
+import uuid
 from datetime import datetime, timezone
 from typing import Callable
 
@@ -154,18 +154,90 @@ def build_engine(
     )
 
 
-def _execute_safely(engine: WorkflowEngine, run_id: str) -> None:
+def execute_run_safely(engine: WorkflowEngine, run_id: str) -> None:
+    """Advance a run; unexpected engine errors are recorded on the run, never raised.
+
+    Only runs in ``queued`` / ``running`` are advanced: a queued execution job
+    that arrives after the run already reached a gate (e.g. a duplicate
+    recovery job) must not re-enter a ``waiting_approval`` run.
+    """
     try:
+        current = store.get_workflow_run(engine.db_path, run_id)
+        if current is None:
+            return
+        if current["status"] not in {"queued", "running"}:
+            return
         engine.execute(run_id)
-    except Exception as exc:  # noqa: BLE001 - last-resort guard for background threads
+    except Exception as exc:  # noqa: BLE001 - last-resort guard for worker execution
         error = f"{type(exc).__name__}: {str(exc)[:400]}"
         try:
             store.update_workflow_run(
                 engine.db_path, run_id, status="failed", error=error, finished_at=_now_iso()
             )
             store.add_workflow_event(engine.db_path, run_id, "run_failed", payload={"error": error})
-        except Exception:  # noqa: BLE001 - nothing else we can do in a daemon thread
+        except Exception:  # noqa: BLE001 - nothing else we can do here
             pass
+
+
+# Backwards-compatible alias (v1.2 name).
+_execute_safely = execute_run_safely
+
+
+def _enqueue_execute(settings: Settings, run_id: str, *, idempotency_key: str | None = None) -> dict:
+    """Submit workflow execution to the durable job queue (P0-1)."""
+    from . import job_handlers
+
+    return job_handlers.submit(
+        settings,
+        job_handlers.KIND_WORKFLOW_EXECUTE,
+        {"run_id": run_id},
+        idempotency_key=idempotency_key,
+    )
+
+
+def expire_stale_gates(settings: Settings, engine: WorkflowEngine | None = None) -> list[str]:
+    """Expire waiting approval gates past their TTL (called by sweeps / read paths)."""
+    engine = engine or build_engine(settings)
+    try:
+        return engine.expire_gates()
+    except Exception:  # noqa: BLE001 - expiry sweep must never break reads
+        return []
+
+
+def recover_interrupted(
+    settings: Settings, engine: WorkflowEngine | None = None
+) -> dict:
+    """Startup scan (P0-2): resume runs left in ``running``/``queued`` with no live job.
+
+    Also expires overdue approval gates. Idempotent: runs that already have a
+    queued/running ``workflow.execute`` job are skipped.
+    """
+    engine = engine or build_engine(settings)
+    expired = expire_stale_gates(settings, engine=engine)
+    active_run_ids: set[str] = set()
+    for job in store.list_jobs(settings.db_path, kind="workflow.execute", limit=500):
+        if job["status"] in {"queued", "running"}:
+            active_run_ids.add(str((job.get("payload") or {}).get("run_id") or ""))
+    recovered: list[str] = []
+    seen: set[str] = set()
+    for status in ("running", "queued"):
+        for run in store.list_workflow_runs(engine.db_path, status=status, limit=200):
+            if run["id"] in active_run_ids or run["id"] in seen:
+                continue
+            seen.add(run["id"])
+            engine.reset_for_recovery(run["id"])
+            _enqueue_execute(
+                settings, run["id"], idempotency_key=f"wf:{run['id']}:recover:{uuid.uuid4().hex[:8]}"
+            )
+            store.audit(
+                settings.db_path,
+                "system",
+                "workflow_run_recovered",
+                {"run_id": run["id"], "previous_status": status},
+                "recovered",
+            )
+            recovered.append(run["id"])
+    return {"recovered": recovered, "expired_gates": expired}
 
 
 # ------------------------------------------------------------- definitions
@@ -235,9 +307,7 @@ def start_run(
         "queued",
     )
     if background:
-        threading.Thread(
-            target=_execute_safely, args=(engine, run["id"]), name=f"workflow-{run['id']}", daemon=True
-        ).start()
+        _enqueue_execute(settings, run["id"], idempotency_key=f"wf:{run['id']}:run")
     else:
         engine.execute(run["id"])
     return get_run_detail(settings, run["id"], engine=engine)
@@ -275,6 +345,7 @@ def decide_run(
     resume: bool | None = None,
 ) -> dict:
     engine = engine or build_engine(settings)
+    expire_stale_gates(settings, engine=engine)
     run = store.get_workflow_run(engine.db_path, run_id)
     if run is None:
         raise WorkflowNotFound(f"工作流运行不存在: {run_id}")
@@ -309,9 +380,7 @@ def decide_run(
         "approved" if approved else "rejected",
     )
     if approved and not should_resume_inline:
-        threading.Thread(
-            target=_execute_safely, args=(engine, run_id), name=f"workflow-{run_id}", daemon=True
-        ).start()
+        _enqueue_execute(settings, run_id)
     return get_run_detail(settings, run_id, engine=engine)
 
 
@@ -346,6 +415,7 @@ def list_runs(
     engine: WorkflowEngine | None = None,
 ) -> list[dict]:
     engine = engine or build_engine(settings)
+    expire_stale_gates(settings, engine=engine)
     try:
         workflows = engine.definitions()
     except Exception:  # noqa: BLE001 - a broken definition must not break listing
@@ -379,11 +449,16 @@ def list_runs(
 
 def get_run_detail(settings: Settings, run_id: str, engine: WorkflowEngine | None = None) -> dict:
     engine = engine or build_engine(settings)
+    expire_stale_gates(settings, engine=engine)
     run = store.get_workflow_run(engine.db_path, run_id)
     if run is None:
         raise WorkflowNotFound(f"工作流运行不存在: {run_id}")
     steps = store.list_workflow_steps(engine.db_path, run_id)
     events = store.list_workflow_events(engine.db_path, run_id)
+    effects = [
+        {key: item.get(key) for key in ("key", "node_id", "kind", "created_at")}
+        for item in store.list_workflow_effects(engine.db_path, run_id)
+    ]
     workflow_meta = None
     try:
         workflow_meta = public_definition(engine.get_definition(run["workflow_id"]))
@@ -393,6 +468,7 @@ def get_run_detail(settings: Settings, run_id: str, engine: WorkflowEngine | Non
         "run": run,
         "steps": steps,
         "events": events,
+        "effects": effects,
         "workflow": workflow_meta,
         "is_active": run["status"] in ACTIVE_RUN_STATUSES,
     }

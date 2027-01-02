@@ -27,6 +27,7 @@ nodes:
     depends_on: [parse_contract]
     retries: 1
     retry_delay_ms: 300
+    timeout_seconds: 300
 
   - id: risk_gate
     type: condition
@@ -45,6 +46,7 @@ nodes:
     depends_on: [risk_gate]
     config:
       roles: [legal_reviewer, approver, admin]
+      ttl_seconds: 86400
       prompt: |
         合同审查已完成，共发现 {review_contract.findings_count} 项问题
         （高 {review_contract.risk_counts.high} / 中 {review_contract.risk_counts.medium} / 低 {review_contract.risk_counts.low}），
