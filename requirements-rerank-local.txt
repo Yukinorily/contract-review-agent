@@ -1,2 +1,2 @@
-onnxruntime>=1.18,<2.0
-tokenizers>=0.20,<1.0
+onnxruntime>=1.32.0,<2.0
+tokenizers>=1.0.1,<2.0
