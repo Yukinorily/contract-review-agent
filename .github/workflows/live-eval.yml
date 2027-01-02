@@ -45,7 +45,7 @@ jobs:
           echo "checked out $(git rev-parse --short HEAD) object-format=$(git rev-parse --show-object-format)"
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
@@ -81,7 +81,7 @@ jobs:
         run: python scripts/run_incident_eval.py --json-out data/incident_eval_live.json
 
       - name: Upload evaluation details
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: eval-live-details
           path: |
