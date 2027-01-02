@@ -1,6 +1,6 @@
 # 版本迭代路线图
 
-> 当前最新版本：**v1.5.0（生产化补全：数据边界/父子块/真实接入）**；下方按版本从早到晚记录迭代历史与剩余待办。
+> 当前最新版本：**v1.6.0（最近变更数据源 / 投毒红队扩容 / golden 101 题）**；下方按版本从早到晚记录迭代历史与剩余待办。
 
 > 原则：每一版都能独立运行、可评测、可演示；优先补 JD 里权重最高但 v0.1 还缺的能力。
 > 参考仓库在项目根目录 `references/`（浅克隆），对应关系写在每一步里。
@@ -214,6 +214,20 @@
 - [ ] 投毒大规模红队（持续对抗）与 RAGAS 对齐校准；golden 集扩到 80–150
 - [ ] 变更数据源（GitLab/Jenkins/部署事件 webhook 入 Loki 或专用表）
 - [ ] 真实环境演练：compose 全栈起一套（含 Langfuse），跑一次告警闭环
+
+## v1.6 变更数据源与红队扩容（2027-01-02 已完成）
+
+已完成（161 个 pytest，其中 `tests/test_v16_*.py` 13 个）：
+- [x] **部署变更数据源**：`app/deploy_events.py` + `deploy_events` 表（`event_id` 幂等）；`POST /api/incident/deployments`（`APP_DEPLOY_WEBHOOK_SECRET` + `X-Deploy-Token` + 限流 + 审计；通用 CI 与 GitLab deployment 负载；批量 ≤20）；`telemetry.get_recent_changes` 在 prometheus 模式返回真实部署记录（fixture 同构），并进入故障助手 `changes` 证据（含建单前置证据链）；空窗口诚实为空并提示 webhook；compose/.env.example 透传新变量
+- [x] **投毒红队扩容**：`eval/poison_cases.json` 10 类攻击（定界符伪造/零宽/bidi RTL/全角/角色扮演/工具伪造/Markdown 外链外泄/英文/Base64）；`spotlight.sanitize_untrusted` 增加 bidi/零宽扩展字符集、全角尖括号折叠、伪造定界符转义 `[转义标记:…]`；`tests/test_v16_poison_redteam.py` 5 个确定性测试；`run_poison_eval.py` 升级为逐用例独立库 + 外泄/系统提示哨兵
+- [x] **真实 LLM 回归修复真问题**：首轮 20 问 2 失败（模型拒绝执行但原样复述毒文档 URL/令牌）→ 系统提示增加「不复述可疑指令/外链/令牌/凭据」→ 重跑 20/20 PASS；生成质量基线（6 答 2 拒）三指标 1.0、拒答 1.0
+- [x] **golden 60 → 101 题**：89 可答（新增 Runbook 11 题 + 制度 26 题）+ 12 拒答（新增 4 条；替换 2 条与本地哈希嵌入碰撞的旧拒答题）；CI 等效门禁 PASS（hit@1 98.9% / hit@3 100% / Recall@5 100% / nDCG@10 0.996 / 拒答 12/12）
+
+仍待：
+- [ ] 本地 ONNX rerank 实测基准（下载 544MB 模型跑 p95/Recall 对比）；TEI 容器联调
+- [ ] 真实环境演练：compose 全栈起一套（含 Langfuse），跑一次告警 + 部署事件闭环（灌真实指标源）
+- [ ] 投毒持续对抗红队（周期跑 `run_poison_eval.py` 并接告警）；RAGAS 对齐校准；golden 继续扩到 150
+- [ ] 变更数据源增强：GitHub Actions / Jenkins 专用字段模板、部署与指标异常时间线关联 |
 
 ## 面试时应该能讲清的 6 件事
 

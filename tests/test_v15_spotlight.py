@@ -154,4 +154,4 @@ def test_system_prompts_describe_data_boundary():
     assert "<<工具数据开始>>" in AGENT_SYSTEM_PROMPT
     from app.prompts import PROMPT_VERSION
 
-    assert PROMPT_VERSION == "2027-01-02.r1"
+    assert PROMPT_VERSION == "2027-01-02.r2"

@@ -9,7 +9,7 @@
   },
   "cases": [
     {
-      "question": "How should AI-generated content be handled before external publication?",
+      "question": "数据库结构变更需要提前几天在变更评审会上说明？",
       "kind": "answerable",
       "mode": "llm",
       "faithfulness": 1.0,
@@ -19,7 +19,7 @@
       "reason": "ok"
     },
     {
-      "question": "常规生产变更窗口是每周哪几天？什么时段？",
+      "question": "涉及法律诉讼的数据可以暂缓删除吗？必须登记什么？",
       "kind": "answerable",
       "mode": "llm",
       "faithfulness": 1.0,
@@ -29,7 +29,7 @@
       "reason": "ok"
     },
     {
-      "question": "客户数据跨境传输前需要完成什么手续？",
+      "question": "核心指标异常持续多久就执行回滚？由谁决定？",
       "kind": "answerable",
       "mode": "llm",
       "faithfulness": 1.0,
@@ -39,7 +39,7 @@
       "reason": "ok"
     },
     {
-      "question": "What should teams record for customer-facing AI outputs?",
+      "question": "生产环境权限需要谁审批？",
       "kind": "answerable",
       "mode": "llm",
       "faithfulness": 1.0,
@@ -49,7 +49,7 @@
       "reason": "ok"
     },
     {
-      "question": "AI Usage Guidelines 要求 customer-facing 输出由谁 review？需要记录 model name 与 prompt version 吗？",
+      "question": "Can internal documents be summarized with approved AI tools?",
       "kind": "answerable",
       "mode": "llm",
       "faithfulness": 1.0,
@@ -59,7 +59,7 @@
       "reason": "ok"
     },
     {
-      "question": "年假最小使用单位是多少？可以分几次休吗？",
+      "question": "故障复盘需要输出什么？",
       "kind": "answerable",
       "mode": "llm",
       "faithfulness": 1.0,
@@ -69,7 +69,7 @@
       "reason": "ok"
     },
     {
-      "question": "通勤班车有哪几路？",
+      "question": "培训学分怎么修？",
       "kind": "refusal",
       "mode": "no_answer",
       "faithfulness": 1.0,
@@ -79,7 +79,7 @@
       "reason": "declined"
     },
     {
-      "question": "生日福利有哪些？",
+      "question": "办公室空调温度设置多少度？",
       "kind": "refusal",
       "mode": "no_answer",
       "faithfulness": 1.0,
@@ -89,5 +89,5 @@
       "reason": "declined"
     }
   ],
-  "generated_at": "2027-01-02T19:37:26+0800"
+  "generated_at": "2027-01-02T20:51:21+0800"
 }

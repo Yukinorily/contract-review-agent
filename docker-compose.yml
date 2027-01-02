@@ -1,5 +1,5 @@
 # Production deployment for the knowledge-base / contract-review / incident
-# copilot / workflow platform (v1.5).
+# copilot / workflow platform (v1.6).
 #
 #   docker compose up -d --build            # api + worker + qdrant
 #   docker compose --profile observability up -d   # + self-hosted Langfuse v3
@@ -47,6 +47,16 @@ x-app-env: &app-env
   APP_OTEL_EXPORTER: ${APP_OTEL_EXPORTER:-none}
   APP_OTEL_ENDPOINT: ${APP_OTEL_ENDPOINT:-}
   APP_OTEL_HEADERS: ${APP_OTEL_HEADERS:-}
+  # telemetry adapters + webhooks (v1.5 / v1.6)
+  APP_TELEMETRY_PROVIDER: ${APP_TELEMETRY_PROVIDER:-fixture}
+  APP_PROMETHEUS_URL: ${APP_PROMETHEUS_URL:-}
+  APP_LOKI_URL: ${APP_LOKI_URL:-}
+  APP_TELEMETRY_TOKEN: ${APP_TELEMETRY_TOKEN:-}
+  APP_ALERT_WEBHOOK_SECRET: ${APP_ALERT_WEBHOOK_SECRET:-}
+  APP_DEPLOY_WEBHOOK_SECRET: ${APP_DEPLOY_WEBHOOK_SECRET:-}
+  # retrieval hardening (v1.5)
+  APP_SPOTLIGHTING: ${APP_SPOTLIGHTING:-1}
+  APP_PARENT_RETRIEVAL: ${APP_PARENT_RETRIEVAL:-1}
 
 services:
   qdrant:

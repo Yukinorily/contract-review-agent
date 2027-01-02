@@ -346,6 +346,23 @@ CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status, run_after);
 CREATE INDEX IF NOT EXISTS idx_jobs_kind ON jobs(kind, status);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_idem ON jobs(idempotency_key)
     WHERE idempotency_key IS NOT NULL;
+CREATE TABLE IF NOT EXISTS deploy_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id TEXT NOT NULL UNIQUE,
+    service TEXT NOT NULL,
+    version TEXT NOT NULL DEFAULT '',
+    commit_sha TEXT NOT NULL DEFAULT '',
+    environment TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'success',
+    title TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    rollback_plan TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    occurred_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_deploy_events_service_time ON deploy_events(service, occurred_at);
 """
 
 
@@ -2459,3 +2476,99 @@ def fetch_chunk_parents(db_path: Path, parent_ids: list[int]) -> dict[int, dict]
             f"SELECT * FROM chunk_parents WHERE id IN ({placeholders})", ids
         ).fetchall()
     return {int(row["id"]): dict(row) for row in rows}
+
+
+# ------------------------------------------------------- deploy events (v1.6)
+_DEPLOY_FIELDS = (
+    "event_id", "service", "version", "commit_sha", "environment", "actor",
+    "status", "title", "detail", "rollback_plan", "source", "occurred_at",
+)
+
+
+def record_deploy_event(db_path: Path, event: dict) -> tuple[dict, bool]:
+    """Insert one deploy event idempotently (deduped by event_id).
+
+    Returns ``(stored_row, created)``; ``created`` is False when the event_id
+    was already present (CI webhook retries stay harmless).
+    """
+    from datetime import datetime, timezone
+
+    event_id = str(event.get("event_id") or "").strip()
+    if not event_id:
+        raise ValueError("event_id 不能为空")
+    service = str(event.get("service") or "").strip()
+    if not service:
+        raise ValueError("service 不能为空")
+    occurred_at = str(event.get("occurred_at") or "").strip() or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    created_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    version = str(event.get("version") or "")
+    environment = str(event.get("environment") or "")
+    title = str(event.get("title") or "").strip()
+    if not title:
+        parts = ["部署"]
+        if version:
+            parts.append(version)
+        if environment:
+            parts.append(f"到 {environment}")
+        title = " ".join(parts)
+    values = {
+        "event_id": event_id,
+        "service": service,
+        "version": version,
+        "commit_sha": str(event.get("commit_sha") or ""),
+        "environment": environment,
+        "actor": str(event.get("actor") or ""),
+        "status": str(event.get("status") or "success"),
+        "title": title,
+        "detail": str(event.get("detail") or ""),
+        "rollback_plan": str(event.get("rollback_plan") or ""),
+        "source": str(event.get("source") or ""),
+        "occurred_at": occurred_at,
+    }
+    with connect(db_path) as connection:
+        cursor = connection.execute(
+            "INSERT OR IGNORE INTO deploy_events (event_id, service, version, commit_sha, environment, actor, "
+            "status, title, detail, rollback_plan, source, occurred_at, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                values["event_id"], values["service"], values["version"], values["commit_sha"],
+                values["environment"], values["actor"], values["status"], values["title"],
+                values["detail"], values["rollback_plan"], values["source"], values["occurred_at"],
+                created_at,
+            ),
+        )
+        created = cursor.rowcount > 0
+        row = connection.execute(
+            "SELECT * FROM deploy_events WHERE event_id = ?", (event_id,)
+        ).fetchone()
+    return dict(row), created
+
+
+def list_deploy_events(
+    db_path: Path,
+    service: str | None = None,
+    *,
+    since_iso: str | None = None,
+    limit: int = 20,
+) -> list[dict]:
+    """List deploy events (newest first), optionally filtered by service / time."""
+    clauses: list[str] = []
+    params: list[object] = []
+    if service:
+        clauses.append("lower(service) = ?")
+        params.append(service.strip().lower())
+    if since_iso:
+        clauses.append("occurred_at >= ?")
+        params.append(since_iso)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    params.append(max(1, min(int(limit), 200)))
+    try:
+        with connect(db_path) as connection:
+            rows = connection.execute(
+                f"SELECT * FROM deploy_events{where} ORDER BY occurred_at DESC, id DESC LIMIT ?", params
+            ).fetchall()
+    except sqlite3.OperationalError:
+        # Table missing (DB created by an older version / not initialised yet):
+        # behave like an empty event window instead of breaking incident tools.
+        return []
+    return [dict(row) for row in rows]

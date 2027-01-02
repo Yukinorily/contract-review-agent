@@ -1,4 +1,4 @@
-"""FastAPI entrypoint for the enterprise knowledge base, contract review, incident copilot & workflow automation platform (v1.5).
+"""FastAPI entrypoint for the enterprise knowledge base, contract review, incident copilot & workflow automation platform (v1.6).
 
 v1.0: local login + RBAC, document/contract department & classification ACL
 enforced in both Qdrant and BM25 retrieval, guardrails, rate limiting, daily
@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import contracts as contract_service
-from . import incident_data, incident_service, job_handlers, observability, security, store, tracing, workflow_service
+from . import deploy_events, incident_data, incident_service, job_handlers, observability, security, store, tracing, workflow_service
 from . import reranker as rerank_service
 from .agent_service import resume_after_confirmation, run_agent
 from .config import Settings
@@ -168,14 +168,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="企业知识库、合同审核与故障助手平台",
         description=(
-            "企业知识库、LangGraph Agent、合同审核、故障响应 Copilot 与流程自动化平台 v1.5.0：本地登录/RBAC（含法务复核角色）、Cookie 会话 + CSRF、"
+            "企业知识库、LangGraph Agent、合同审核、故障响应 Copilot 与流程自动化平台 v1.6.0：本地登录/RBAC（含法务复核角色）、Cookie 会话 + CSRF、"
             "文档与合同部门/密级过滤、工具授权与人工确认、多轮会话、SSE 流式回答、合同条款解析与规则审查、"
             "可执行修订与 Word 修订稿导出、独立校验、PII 脱敏、异步审查任务、版本对比与规则统计；"
             "故障助手提供指标/日志/变更/Runbook 证据收集、结构化诊断与证据校验、故障工单人工确认和复盘导出；"
             "流程自动化提供 YAML/JSON DAG 工作流引擎：拓扑排序、条件分支、重试与幂等键、人工审批门挂起/恢复（TTL）、节点超时、崩溃恢复、步骤快照与事件日志；" 
-            "v1.5 增加 Spotlighting 数据边界（检索/工具返回定界+行级标注）、父子块 small-to-big 检索、rerank 三级降级链（DashScope→TEI→本地 ONNX）、LLM-as-judge 三指标基线门禁、Prometheus/Loki 只读遥测适配器与 Alertmanager 告警 webhook、生产部署 compose（含独立 worker 与自托管 Langfuse）；v1.4/v1.3 含 rerank/面包屑/拒答红队/OTel/任务队列/检查点/账号基线。"
+            "v1.6 补齐最近变更数据源（CI/CD 部署事件 webhook → deploy_events，Prometheus 模式下可关联发布与故障）、投毒红队扩容（10 类攻击用例：定界符伪造/零宽/双向控制符/全角/角色扮演/工具伪造/外链外泄/英文/Base64；NFKC 尖括号折叠与伪造定界符转义、提示禁止复述可疑指令与凭据）、golden 集扩到 101 题（89 可答 + 12 拒答）；v1.5 含 Spotlighting 数据边界、父子块 small-to-big、rerank 三级降级链、LLM-as-judge 三指标门禁、Prometheus/Loki 只读遥测与 Alertmanager webhook、生产 compose 与自托管 Langfuse；v1.4/v1.3 含 rerank/面包屑/拒答红队/OTel/任务队列/检查点/账号基线。"
         ),
-        version="1.5.0",
+        version="1.6.0",
     )
     app.state.settings = settings
     app.state.provider = provider
@@ -524,7 +524,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         status = index_status(settings, provider, vector_store)
         return {
             "status": "ok",
-            "version": "1.5.0",
+            "version": "1.6.0",
             "llm_configured": settings.llm_enabled,
             "llm_model": settings.llm_model if settings.llm_enabled else None,
             "prompt_version": observability.active_prompt_version(settings),
@@ -632,6 +632,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "read_only": True,
                 "alert_webhook_enabled": bool(settings.alert_webhook_secret),
                 "alert_webhook": "POST /api/incident/alerts/webhook (X-Alertmanager-Token)",
+                "deploy_webhook_enabled": bool(settings.deploy_webhook_secret),
+                "deploy_webhook": "POST /api/incident/deployments (X-Deploy-Token)",
+                "changes_source": (
+                    "deploy_events table (CI webhook)" if settings.telemetry_provider == "prometheus"
+                    else "simulated_telemetry_fixture"
+                ),
             },
             "rerank": {
                 "provider": settings.rerank_provider,
@@ -1502,6 +1508,61 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "accepted",
             )
         return {"ok": True, "accepted": len(accepted), "skipped": skipped, "runs": accepted}
+
+    @app.post("/api/incident/deployments")
+    def incident_deploy_events(request: Request, payload: dict | None = Body(default=None)) -> dict:
+        """CI/CD deployment webhook -> deploy_events table (v1.6).
+
+        The missing "recent changes" data source for Prometheus telemetry mode.
+        Disabled unless APP_DEPLOY_WEBHOOK_SECRET is set; authenticated via
+        X-Deploy-Token / X-Webhook-Token; idempotent by event_id. Accepts a
+        single generic/GitLab-deployment payload or ``{"events": [...]}``.
+        """
+        if not settings.deploy_webhook_secret:
+            raise HTTPException(status_code=503, detail="部署事件 webhook 未启用：请设置 APP_DEPLOY_WEBHOOK_SECRET")
+        token = request.headers.get("x-deploy-token") or request.headers.get("x-webhook-token") or ""
+        if not token or not secrets.compare_digest(token, settings.deploy_webhook_secret):
+            store.audit(settings.db_path, "deploy-webhook", "incident_deploy_events", {}, "forbidden")
+            raise HTTPException(status_code=401, detail="无效的 webhook 凭据")
+        ip = request.client.host if request.client else "unknown"
+        allowed, retry_after = limiter.allow(f"deploy-webhook:{ip}", 120)
+        if not allowed:
+            raise HTTPException(status_code=429, detail="部署事件过于频繁",
+                                headers={"Retry-After": str(max(1, int(retry_after) + 1))})
+        payload = payload or {}
+        raw_events = payload.get("events") if isinstance(payload.get("events"), list) else [payload]
+        if not raw_events:
+            raise HTTPException(status_code=422, detail="没有可记录的部署事件")
+        recorded: list[dict] = []
+        duplicates = 0
+        skipped: list[dict] = []
+        for raw in raw_events[:20]:
+            try:
+                event = deploy_events.normalize_deploy_payload(raw if isinstance(raw, dict) else {})
+                row, created = store.record_deploy_event(settings.db_path, event)
+            except ValueError as exc:
+                skipped.append({"reason": str(exc)})
+                continue
+            if created:
+                recorded.append({
+                    "event_id": row["event_id"],
+                    "service": row["service"],
+                    "version": row["version"],
+                    "occurred_at": row["occurred_at"],
+                })
+            else:
+                duplicates += 1
+        if recorded or duplicates:
+            store.audit(
+                settings.db_path,
+                "deploy-webhook",
+                "incident_deploy_events",
+                {"recorded": len(recorded), "duplicates": duplicates,
+                 "services": sorted({item["service"] for item in recorded})},
+                "accepted",
+            )
+        return {"ok": True, "recorded": len(recorded), "duplicates": duplicates,
+                "skipped": skipped, "events": recorded}
 
     # ------------------------------------------------- workflow automation v1.2
     def _visible_run_or_404(run_id: str, user: dict) -> dict:

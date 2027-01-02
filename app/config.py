@@ -117,6 +117,8 @@ class Settings:
     loki_service_label: str = "service"
     # alertmanager webhook (P1-4): empty secret = endpoint disabled
     alert_webhook_secret: str = ""
+    # deploy-events webhook (v1.6): empty secret = endpoint disabled
+    deploy_webhook_secret: str = ""
     # parent-child retrieval（v1.5 P1-2，参考 LangChain ParentDocumentRetriever 的 small-to-big）
     parent_retrieval: bool = True
     parent_chunk_size: int = 1400
@@ -251,6 +253,7 @@ class Settings:
             prometheus_service_label=os.getenv("APP_PROMETHEUS_SERVICE_LABEL", "service").strip() or "service",
             loki_service_label=os.getenv("APP_LOKI_SERVICE_LABEL", "service").strip() or "service",
             alert_webhook_secret=os.getenv("APP_ALERT_WEBHOOK_SECRET", ""),
+            deploy_webhook_secret=os.getenv("APP_DEPLOY_WEBHOOK_SECRET", ""),
             parent_retrieval=_env_bool("APP_PARENT_RETRIEVAL", True),
             parent_chunk_size=max(600, _env_int("APP_PARENT_CHUNK_SIZE", 1400)),
             parent_overlap=max(0, _env_int("APP_PARENT_OVERLAP", 100)),

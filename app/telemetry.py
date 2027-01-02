@@ -9,8 +9,9 @@ incident tools talk to ONE telemetry facade; the facade dispatches to
                    (QPS / error rate / p95 latency / CPU) with the same JSON
                    shape as the fixture, so the evidence pipeline is unchanged.
                    Logs come from Loki (``/loki/api/v1/query_range``).
-                   Recent changes have no standard source yet and return an
-                   explicit "not_configured" note instead of fake data.
+                   Recent changes come from the deploy-events table fed by
+                   CI/CD via ``POST /api/incident/deployments`` (v1.6); an empty
+                   window returns an honest empty list, never fake data.
 
 The adapter layer is strictly READ-ONLY: remediation still goes through the
 human-confirmation pipeline. Contract tests (tests/test_v15_telemetry.py) pin
@@ -25,7 +26,7 @@ from typing import Any
 
 import httpx
 
-from . import incident_data
+from . import incident_data, store
 from .config import Settings
 
 
@@ -68,17 +69,73 @@ def get_logs(
 def get_recent_changes(settings: Settings, service: str, window_minutes: int = 120, *, scenario: str | None = None) -> dict:
     provider = (settings.telemetry_provider or "fixture").strip().lower()
     if provider == "prometheus":
-        # Honest gap: there is no standard "changes" source; deploy the deploy
-        # events into Loki labels or integrate GitLab/Jenkins before enabling.
-        return {
-            "service": service,
-            "window_minutes": window_minutes,
-            "count": 0,
-            "changes": [],
-            "note": "真实部署未接入变更数据源（GitLab/Jenkins/部署事件待接）；当前返回空列表。",
-            "data_source": "not_configured",
-        }
+        return _deploy_event_changes(settings, service, window_minutes)
     return incident_data.recent_changes(service, window_minutes=window_minutes, scenario=scenario)
+
+
+def _deploy_event_changes(settings: Settings, service: str, window_minutes: int) -> dict:
+    """Recent changes backed by the ``deploy_events`` table (v1.6).
+
+    CI/CD pushes deployment records to ``POST /api/incident/deployments``;
+    this adapter turns rows inside the window into the fixture-compatible
+    ``changes`` shape so incident tools/evidence do not care about the source.
+    """
+    key = str(service or "").strip().lower()
+    window = max(1, min(int(window_minutes or 120), 1440))
+    now = datetime.now(timezone.utc)
+    since_iso = datetime.fromtimestamp(now.timestamp() - window * 60, tz=timezone.utc).isoformat(timespec="seconds")
+    rows = store.list_deploy_events(settings.db_path, key or None, since_iso=since_iso, limit=20)
+    entries: list[dict[str, Any]] = []
+    for row in rows:
+        occurred = _parse_iso(row.get("occurred_at"))
+        if occurred is None:
+            continue
+        minutes_ago = max(0, int((now - occurred).total_seconds() // 60))
+        if minutes_ago > window:
+            continue
+        entries.append({
+            "change_id": row["event_id"],
+            "minutes_ago": minutes_ago,
+            "at": row["occurred_at"],
+            "type": "deploy",
+            "title": row.get("title") or " ".join(
+                part for part in (
+                    "部署", row.get("version") or "",
+                    f"到 {row.get('environment')}" if row.get("environment") else "",
+                ) if part
+            ),
+            "detail": row.get("detail") or "",
+            "operator": row.get("actor") or "",
+            "status": row.get("status") or "",
+            "rollback_plan": row.get("rollback_plan") or "",
+        })
+    entries.sort(key=lambda item: item["minutes_ago"])
+    result: dict[str, Any] = {
+        "service": key,
+        "window_minutes": window,
+        "count": len(entries),
+        "changes": entries,
+        "data_source": "deploy_events",
+    }
+    if not entries:
+        result["note"] = (
+            "时间窗内无部署事件；如尚未接入，请由 CI/CD 调用 POST /api/incident/deployments 写入"
+            "（需设置 APP_DEPLOY_WEBHOOK_SECRET）。"
+        )
+    return result
+
+
+def _parse_iso(value: Any) -> datetime | None:
+    try:
+        text = str(value or "").strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 # --------------------------------------------------------------- prometheus

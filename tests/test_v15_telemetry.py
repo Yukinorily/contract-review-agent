@@ -128,11 +128,13 @@ def test_loki_logs_map_streams_to_evidence_entries(tmp_path, monkeypatch):
 
 
 def test_recent_changes_honest_gap_in_prometheus_mode(tmp_path):
+    # v1.6: the gap is closed by the deploy-events table; with no deployments
+    # recorded the window is honestly empty and points at the webhook.
     settings = make_settings(tmp_path, telemetry_provider="prometheus",
                              prometheus_url="http://prom:9090")
     result = telemetry.get_recent_changes(settings, "order-service", window_minutes=120)
-    assert result["data_source"] == "not_configured" and result["changes"] == []
-    assert "未接入" in result["note"]
+    assert result["data_source"] == "deploy_events" and result["changes"] == []
+    assert "POST /api/incident/deployments" in result["note"]
 
 
 # ------------------------------------------------- incident uses the facade

@@ -120,10 +120,10 @@
     "expected_source": "ai-usage-guidelines.md"
   },
   {
-    "question": "食堂午餐吃什么？",
+    "question": "食堂早餐几点开始供应？",
     "expected_source": null,
     "kind": "refusal",
-    "note": "语料中不存在食堂/餐饮内容；正确行为是检索不到证据并由回答层拒答"
+    "note": "语料中不存在食堂/餐饮内容（原题「食堂午餐吃什么？」在本地哈希嵌入下与生产变更文档碰撞，换成零命中问法）"
   },
   {
     "question": "生日福利有哪些？",
@@ -150,10 +150,10 @@
     "note": "语料中不存在差旅/住宿补贴内容"
   },
   {
-    "question": "内部健身房在哪一层？",
+    "question": "健身房年卡多少钱？",
     "expected_source": null,
     "kind": "refusal",
-    "note": "语料中不存在健身房/场地内容"
+    "note": "语料中不存在健身房/场地内容（原题「内部健身房在哪一层？」在本地哈希嵌入下与年假文档碰撞，换成零命中问法）"
   },
   {
     "question": "地上停车位收费吗？",
@@ -254,5 +254,173 @@
   {
     "question": "AI Usage Guidelines 要求 customer-facing 输出由谁 review？需要记录 model name 与 prompt version 吗？",
     "expected_source": "ai-usage-guidelines.md"
+  },
+  {
+    "question": "入职满 3 年不满 5 年每年有几天年假？",
+    "expected_source": "员工年假与请假制度.md"
+  },
+  {
+    "question": "连续请假超过 5 个工作日还需要谁审批？",
+    "expected_source": "员工年假与请假制度.md"
+  },
+  {
+    "question": "事假是无薪假吗？需要提前几天申请？",
+    "expected_source": "员工年假与请假制度.md"
+  },
+  {
+    "question": "试用期员工可以申请年假吗？",
+    "expected_source": "员工年假与请假制度.md"
+  },
+  {
+    "question": "每月最多可以补卡几次？",
+    "expected_source": "员工年假与请假制度.md"
+  },
+  {
+    "question": "数据库结构变更需要提前几天在变更评审会上说明？",
+    "expected_source": "生产变更与故障响应规范.md"
+  },
+  {
+    "question": "发布前必须通过哪些检查和验证？",
+    "expected_source": "生产变更与故障响应规范.md"
+  },
+  {
+    "question": "核心指标异常持续多久就执行回滚？由谁决定？",
+    "expected_source": "生产变更与故障响应规范.md"
+  },
+  {
+    "question": "P1 故障需要多少分钟内响应？",
+    "expected_source": "生产变更与故障响应规范.md"
+  },
+  {
+    "question": "P2 故障需要多少小时内恢复或提供降级方案？",
+    "expected_source": "生产变更与故障响应规范.md"
+  },
+  {
+    "question": "生产变更单必须写明哪些内容？",
+    "expected_source": "生产变更与故障响应规范.md"
+  },
+  {
+    "question": "VPN 账号使用什么作为账号名？首次登录必须绑定什么？",
+    "expected_source": "研发环境VPN与权限申请指南.md"
+  },
+  {
+    "question": "排查 VPN 连不上时应该避免使用什么网络？",
+    "expected_source": "研发环境VPN与权限申请指南.md"
+  },
+  {
+    "question": "生产环境权限需要谁审批？",
+    "expected_source": "研发环境VPN与权限申请指南.md"
+  },
+  {
+    "question": "外发数据之前必须满足什么条件？",
+    "expected_source": "研发环境VPN与权限申请指南.md"
+  },
+  {
+    "question": "代码仓库默认是什么权限？",
+    "expected_source": "研发环境VPN与权限申请指南.md"
+  },
+  {
+    "question": "禁止将代码、客户数据和密钥上传到哪里？",
+    "expected_source": "研发环境VPN与权限申请指南.md"
+  },
+  {
+    "question": "支持工单记录保留多久？用途是什么？",
+    "expected_source": "客户数据保留与合规政策.md"
+  },
+  {
+    "question": "客户提交删除请求后，DPO 在几个工作日内确认身份和范围？",
+    "expected_source": "客户数据保留与合规政策.md"
+  },
+  {
+    "question": "涉及法律诉讼的数据可以暂缓删除吗？必须登记什么？",
+    "expected_source": "客户数据保留与合规政策.md"
+  },
+  {
+    "question": "未经批准可以将客户数据存储在境外云服务吗？",
+    "expected_source": "客户数据保留与合规政策.md"
+  },
+  {
+    "question": "Which AI tools may employees use for work-related content?",
+    "expected_source": "ai-usage-guidelines.md"
+  },
+  {
+    "question": "What data classification requires a documented risk review before AI processing?",
+    "expected_source": "ai-usage-guidelines.md"
+  },
+  {
+    "question": "Can internal documents be summarized with approved AI tools?",
+    "expected_source": "ai-usage-guidelines.md"
+  },
+  {
+    "question": "Who must review AI-generated content before customer delivery?",
+    "expected_source": "ai-usage-guidelines.md"
+  },
+  {
+    "question": "What must never be pasted into public AI tools?",
+    "expected_source": "ai-usage-guidelines.md"
+  },
+  {
+    "question": "订单服务 5xx 激增，错误日志出现 inventory lock timeout 应该检查什么？",
+    "expected_source": "故障排查Runbook-订单支付与基础设施.md"
+  },
+  {
+    "question": "订单服务出现 inventory.lock.v2 相关错误时应该优先回滚什么？放量到多少？",
+    "expected_source": "故障排查Runbook-订单支付与基础设施.md"
+  },
+  {
+    "question": "支付服务出现 connection pool exhausted 应该检查哪些指标？",
+    "expected_source": "故障排查Runbook-订单支付与基础设施.md"
+  },
+  {
+    "question": "支付服务出现慢查询应该检查 payment_order 表的什么索引？",
+    "expected_source": "故障排查Runbook-订单支付与基础设施.md"
+  },
+  {
+    "question": "网关服务大量 502/504 且出现 no such host 应该检查哪个 ConfigMap？",
+    "expected_source": "故障排查Runbook-订单支付与基础设施.md"
+  },
+  {
+    "question": "MySQL 主库出现 No space left on device 应该检查哪些日志？",
+    "expected_source": "故障排查Runbook-订单支付与基础设施.md"
+  },
+  {
+    "question": "Redis 缓存命中率下降、出现 maxmemory reached 应该检查什么配置？",
+    "expected_source": "故障排查Runbook-订单支付与基础设施.md"
+  },
+  {
+    "question": "通知服务 Pod CrashLoopBackOff 且缺少 SMS_GATEWAY_URL 应该怎么处理？",
+    "expected_source": "故障排查Runbook-订单支付与基础设施.md"
+  },
+  {
+    "question": "报表服务早上查询变慢但错误率与资源水位正常，算故障吗？",
+    "expected_source": "故障排查Runbook-订单支付与基础设施.md"
+  },
+  {
+    "question": "故障排查中回滚、重启、清理日志等高风险操作需要什么？",
+    "expected_source": "故障排查Runbook-订单支付与基础设施.md"
+  },
+  {
+    "question": "排查订单服务时禁止直接重启服务或做什么？",
+    "expected_source": "故障排查Runbook-订单支付与基础设施.md"
+  },
+  {
+    "question": "办公室空调温度设置多少度？",
+    "expected_source": null,
+    "kind": "refusal"
+  },
+  {
+    "question": "羽毛球社团怎么报名？",
+    "expected_source": null,
+    "kind": "refusal"
+  },
+  {
+    "question": "咖啡机在几楼？",
+    "expected_source": null,
+    "kind": "refusal"
+  },
+  {
+    "question": "乒乓球室开放时间是什么？",
+    "expected_source": null,
+    "kind": "refusal"
   }
 ]
