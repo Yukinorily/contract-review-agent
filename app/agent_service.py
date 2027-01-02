@@ -22,7 +22,7 @@ from typing import Any, Callable, TypedDict
 import httpx
 from langgraph.graph import END, START, StateGraph
 
-from . import checkpointing, observability, security, store
+from . import checkpointing, observability, security, store, tracing
 from .config import Settings
 from .embeddings import EmbeddingProvider
 from .guardrails import screen_question
@@ -133,15 +133,25 @@ def call_llm_with_tools(
         "temperature": 0.1,
     }
     try:
-        response = httpx.post(
-            f"{settings.llm_base_url}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {settings.llm_api_key}",
-                "Content-Type": "application/json",
+        with tracing.span(
+            settings,
+            "gen_ai.chat",
+            {
+                "gen_ai.system": "openai_compatible",
+                "gen_ai.request.model": settings.llm_model,
+                "gen_ai.operation.name": "chat_completions_tools",
+                "app.agent.tools_offered": len(tools or TOOL_SCHEMAS),
             },
-            json=payload,
-            timeout=settings.llm_timeout,
-        )
+        ):
+            response = httpx.post(
+                f"{settings.llm_base_url}/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {settings.llm_api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=settings.llm_timeout,
+            )
     except httpx.HTTPError as exc:
         raise RuntimeError(f"Agent LLM 请求失败：{type(exc).__name__}: {str(exc)[:140]}") from exc
     if response.status_code >= 400:
@@ -279,6 +289,14 @@ def build_agent_graph(
         return update
 
     def tools_node(state: AgentState) -> AgentState:
+        with tracing.span(
+            settings,
+            "app.agent_tools",
+            {"app.agent.thread_id": thread_id or "-", "app.agent.max_tool_calls": settings.agent_max_tool_calls},
+        ):
+            return _tools_node_impl(state)
+
+    def _tools_node_impl(state: AgentState) -> AgentState:
         messages = list(state.get("messages", []))
         citations = list(state.get("citations", []))
         trace = list(state.get("tool_trace", []))

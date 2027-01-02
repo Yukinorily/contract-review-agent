@@ -6,6 +6,7 @@ import re
 
 import httpx
 
+from . import tracing
 from .config import Settings
 from .prompts import RAG_SYSTEM_PROMPT
 
@@ -14,8 +15,9 @@ def _location(hit: dict) -> str:
     parts = [str(hit.get("filename") or "未知文档")]
     if hit.get("page"):
         parts.append(f"第{hit['page']}页")
-    if hit.get("section"):
-        parts.append(str(hit["section"]))
+    location = hit.get("section_path") or hit.get("section")
+    if location:
+        parts.append(str(location))
     return " / ".join(parts)
 
 
@@ -30,29 +32,42 @@ def _call_llm(settings: Settings, question: str, hits: list[dict]) -> tuple[str,
         {"role": "system", "content": RAG_SYSTEM_PROMPT},
         {"role": "user", "content": f"资料：\n{build_context(hits)}\n\n问题：{question}"},
     ]
-    response = httpx.post(
-        f"{settings.llm_base_url}/chat/completions",
-        headers={
-            "Authorization": f"Bearer {settings.llm_api_key}",
-            "Content-Type": "application/json",
+    with tracing.span(
+        settings,
+        "gen_ai.chat",
+        {
+            "gen_ai.system": "openai_compatible",
+            "gen_ai.request.model": settings.llm_model,
+            "gen_ai.operation.name": "chat_completions",
+            "app.llm.stream": False,
         },
-        json={
-            "model": settings.llm_model,
-            "messages": messages,
-            "temperature": 0.1,
-        },
-        timeout=settings.llm_timeout,
-    )
-    response.raise_for_status()
-    payload = response.json()
-    content = payload["choices"][0]["message"]["content"]
-    if not isinstance(content, str) or not content.strip():
-        raise ValueError("LLM 返回了空内容")
-    usage = payload.get("usage") or {}
+    ) as otel_span:
+        response = httpx.post(
+            f"{settings.llm_base_url}/chat/completions",
+            headers={
+                "Authorization": f"Bearer {settings.llm_api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": settings.llm_model,
+                "messages": messages,
+                "temperature": 0.1,
+            },
+            timeout=settings.llm_timeout,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        content = payload["choices"][0]["message"]["content"]
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("LLM 返回了空内容")
+        usage = payload.get("usage") or {}
     tokens = {
         "input_tokens": int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0),
         "output_tokens": int(usage.get("completion_tokens") or usage.get("output_tokens") or 0),
     }
+    if otel_span is not None:
+        otel_span.set_attribute("gen_ai.usage.input_tokens", tokens["input_tokens"])
+        otel_span.set_attribute("gen_ai.usage.output_tokens", tokens["output_tokens"])
     return content.strip(), tokens
 
 

@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import time
 
-from . import observability, store
+from . import observability, reranker as rerank_service, store, tracing
 from .config import Settings
 from .embeddings import EmbeddingError, EmbeddingProvider, default_vector_threshold
 from .generation import extractive_answer, generate_answer, stream_llm
 from .guardrails import screen_question
 from .retrieval import hybrid_search
+from .reranker import RerankError
 from .security import user_acl
 from .text import tokenize
 from .vector_store import QdrantVectorStore, VectorStoreError
@@ -44,11 +45,35 @@ def retrieve(
     *,
     acl: dict | None = None,
 ) -> dict:
-    """Return retrieval hits and diagnostics. Falls back to BM25-only on vector errors.
+    """Return retrieval hits and diagnostics (traced via OTel when enabled)."""
+    with tracing.span(
+        settings,
+        "app.retrieval",
+        {
+            "app.query": question,
+            "app.retrieval.top_k": top_k,
+            "app.retrieval.provider": provider.name,
+        },
+    ) as otel_span:
+        result = _retrieve(settings, provider, vector_store, question, top_k, acl=acl)
+        if otel_span is not None:
+            otel_span.set_attribute("app.retrieval.hits", len(result.get("hits") or []))
+            otel_span.set_attribute("app.retrieval.status", str(result.get("status")))
+            rerank_meta = result.get("rerank") or {}
+            otel_span.set_attribute("app.retrieval.rerank_used", bool(rerank_meta.get("used")))
+        return result
 
-    ``acl`` (from ``security.user_acl``) restricts both the BM25 corpus and the
-    Qdrant payload filter; ``None`` means unrestricted (legacy/eval scripts).
-    """
+
+def _retrieve(
+    settings: Settings,
+    provider: EmbeddingProvider,
+    vector_store: QdrantVectorStore,
+    question: str,
+    top_k: int,
+    *,
+    acl: dict | None = None,
+) -> dict:
+    """Hybrid recall (BM25 + vector, RRF) -> optional cross-encoder rerank -> top_k."""
     question = question.strip()
     acl = acl or {"is_admin": True, "departments": None, "classifications": None}
     threshold = effective_threshold(settings, provider)
@@ -81,11 +106,15 @@ def retrieve(
 
     dense_scores: dict[int, float] = {}
     warning: str | None = None
+    rerank_provider = rerank_service.build_reranker(settings)
+    # P1-1: recall wide (top `rerank_candidate_k` fused candidates), then let the
+    # cross-encoder pick the final top_k. Without a reranker this stays top_k.
+    recall_k = max(top_k, settings.rerank_candidate_k) if rerank_provider.enabled else top_k
     if tokenize(question):
         try:
             query_vector = provider.embed_query(question)
             if any(abs(value) > 0 for value in query_vector):
-                limit = max(settings.qdrant_candidate_k, top_k * 4)
+                limit = max(settings.qdrant_candidate_k, recall_k * 2)
                 scored = vector_store.search(
                     query_vector,
                     limit=limit,
@@ -99,17 +128,38 @@ def retrieve(
     hits = hybrid_search(
         question,
         chunks,
-        top_k=top_k,
+        top_k=recall_k,
         dense_scores=dense_scores,
         min_vector_score=threshold,
         min_bm25_score=settings.bm25_score_threshold,
     )
+
+    rerank_meta: dict = {
+        "provider": rerank_provider.name,
+        "model": rerank_provider.model if rerank_provider.enabled else None,
+        "candidates": len(hits),
+        "used": False,
+        "warning": None,
+    }
+    if rerank_provider.enabled and hits:
+        try:
+            ranked = rerank_provider.rerank(question, [hit["content"] for hit in hits], top_n=top_k)
+            if ranked:
+                hits = [{**hits[index], "rerank_score": round(score, 4)} for index, score in ranked]
+                rerank_meta["used"] = True
+        except RerankError as exc:
+            rerank_meta["warning"] = f"rerank 失败，已回退 RRF 排序：{exc}"
+    elif rerank_provider.enabled:
+        rerank_meta["candidates"] = 0
+
     return {
         **base,
         "status": "ok" if hits else "no_answer",
         "hits": hits,
         "vector_candidates": len(dense_scores),
         "warning": warning,
+        "rerank": rerank_meta,
+        "recall_k": recall_k,
     }
 
 
@@ -122,11 +172,13 @@ def build_citations(hits: list[dict]) -> list[dict]:
             "filename": hit["filename"],
             "page": hit.get("page"),
             "section": hit.get("section"),
+            "section_path": hit.get("section_path"),
             "chunk_index": hit["chunk_index"],
             "content": hit["content"],
             "bm25_score": hit["bm25_score"],
             "vector_score": hit["vector_score"],
             "rrf_score": hit["rrf_score"],
+            "rerank_score": hit.get("rerank_score"),
             "department": hit.get("department"),
             "classification": hit.get("classification"),
         }
@@ -135,7 +187,7 @@ def build_citations(hits: list[dict]) -> list[dict]:
 
 
 def _retrieval_info(provider: EmbeddingProvider, retrieval: dict, acl: dict) -> dict:
-    return {
+    info = {
         "mode": "hybrid_rrf_qdrant",
         "embedding_provider": provider.name,
         "embedding_model": provider.model,
@@ -144,7 +196,10 @@ def _retrieval_info(provider: EmbeddingProvider, retrieval: dict, acl: dict) -> 
         "min_bm25_score": retrieval["bm25_threshold"],
         "visible_chunks": retrieval["visible_chunks"],
         "acl_filtered": retrieval["acl_filtered"],
+        "recall_k": retrieval.get("recall_k"),
+        "rerank": retrieval.get("rerank"),
     }
+    return info
 
 
 def _blocked_result(question: str, top_k: int, reason: str) -> dict:

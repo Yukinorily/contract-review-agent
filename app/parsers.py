@@ -16,6 +16,8 @@ class ParsedPage:
     text: str
     page: int | None = None
     section: str | None = None
+    # v1.4 P1-2: heading breadcrumb such as "制度 / 年假 / 申请流程" (md/docx only)
+    section_path: str | None = None
 
 
 def _decode_text(data: bytes) -> str:
@@ -30,19 +32,28 @@ def _decode_text(data: bytes) -> str:
 def _parse_markdown(text: str) -> list[ParsedPage]:
     pages: list[ParsedPage] = []
     title: str | None = None
+    heading_stack: list[tuple[int, str]] = []
     buffer: list[str] = []
+
+    def current_path() -> str:
+        return " / ".join(name for _, name in heading_stack) if heading_stack else None  # type: ignore[return-value]
 
     def flush() -> None:
         content = "\n".join(buffer).strip()
         if content:
-            pages.append(ParsedPage(text=content, section=title))
+            pages.append(ParsedPage(text=content, section=title, section_path=current_path()))
         buffer.clear()
 
     for line in text.splitlines():
-        heading = re.match(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$", line)
+        heading = re.match(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$", line)
         if heading:
             flush()
-            title = heading.group(1).strip()
+            level = len(heading.group(1))
+            title = heading.group(2).strip()
+            # pop shallower-or-equal levels so the stack mirrors document nesting
+            while heading_stack and heading_stack[-1][0] >= level:
+                heading_stack.pop()
+            heading_stack.append((level, title))
         else:
             buffer.append(line)
     flush()
@@ -64,6 +75,16 @@ def _parse_pdf(data: bytes) -> list[ParsedPage]:
         return pages
     except Exception as exc:
         raise ValueError(f"PDF 解析失败：{type(exc).__name__}") from exc
+
+
+def _heading_level(style: str) -> int | None:
+    """Heading1..Heading6 -> 1..6; None when the style is not a heading."""
+    lowered = (style or "").lower()
+    if lowered.startswith("heading"):
+        tail = lowered[len("heading"):]
+        if tail.isdigit() and 1 <= int(tail) <= 6:
+            return int(tail)
+    return None
 
 
 def _parse_docx(data: bytes) -> list[ParsedPage]:
@@ -89,12 +110,16 @@ def _parse_docx(data: bytes) -> list[ParsedPage]:
 
     pages: list[ParsedPage] = []
     title: str | None = None
+    heading_stack: list[tuple[int, str]] = []
     buffer: list[str] = []
+
+    def current_path() -> str | None:
+        return " / ".join(name for _, name in heading_stack) if heading_stack else None
 
     def flush() -> None:
         content = "\n".join(buffer).strip()
         if content:
-            pages.append(ParsedPage(text=content, section=title))
+            pages.append(ParsedPage(text=content, section=title, section_path=current_path()))
         buffer.clear()
 
     for child in list(body):
@@ -105,9 +130,13 @@ def _parse_docx(data: bytes) -> list[ParsedPage]:
                 continue
             style_element = child.find("./w:pPr/w:pStyle", ns)
             style = style_element.get(f"{{{word_ns}}}val", "") if style_element is not None else ""
-            if style.lower().startswith("heading"):
+            level = _heading_level(style)
+            if level is not None:
                 flush()
                 title = text
+                while heading_stack and heading_stack[-1][0] >= level:
+                    heading_stack.pop()
+                heading_stack.append((level, title))
             else:
                 buffer.append(text)
         elif local_name == "tbl":
@@ -121,7 +150,9 @@ def _parse_docx(data: bytes) -> list[ParsedPage]:
                 if any(cells):
                     table_lines.append(" | ".join(cells))
             if table_lines:
-                pages.append(ParsedPage(text="\n".join(table_lines), section="表格"))
+                pages.append(
+                    ParsedPage(text="\n".join(table_lines), section="表格", section_path=current_path())
+                )
     flush()
     return pages
 

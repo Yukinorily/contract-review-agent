@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     content TEXT NOT NULL,
     page INTEGER,
     section TEXT,
+    section_path TEXT NOT NULL DEFAULT '',
     char_count INTEGER NOT NULL DEFAULT 0,
     tokens_json TEXT NOT NULL,
     vector_json TEXT NOT NULL DEFAULT '[]'
@@ -375,6 +376,7 @@ def init_db(db_path: Path) -> None:
         _ensure_column(connection, "contract_findings", "negotiation_tier", "TEXT NOT NULL DEFAULT 'tradeable'")
         connection.execute("CREATE INDEX IF NOT EXISTS idx_contract_reviews_cache ON contract_reviews(cache_key)")
         # v1.3 P0-4 account baseline migrations
+        _ensure_column(connection, "chunks", "section_path", "TEXT NOT NULL DEFAULT ''")
         _ensure_column(connection, "users", "failed_attempts", "INTEGER NOT NULL DEFAULT 0")
         _ensure_column(connection, "users", "locked_until", "TEXT")
         _ensure_column(connection, "users", "password_changed_at", "TEXT")
@@ -457,8 +459,8 @@ def insert_document(db_path: Path, document: dict, chunks: list[dict]) -> list[i
             ),
         )
         connection.executemany(
-            "INSERT INTO chunks (doc_id, chunk_index, content, page, section, char_count, tokens_json, vector_json) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO chunks (doc_id, chunk_index, content, page, section, section_path, char_count, tokens_json, vector_json) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
                 (
                     chunk["doc_id"],
@@ -466,6 +468,7 @@ def insert_document(db_path: Path, document: dict, chunks: list[dict]) -> list[i
                     chunk["content"],
                     chunk["page"],
                     chunk["section"],
+                    chunk.get("section_path") or "",
                     chunk["char_count"],
                     json.dumps(chunk["tokens"], ensure_ascii=False),
                     "[]",
@@ -517,7 +520,7 @@ def fetch_chunks(
     where = f"WHERE {' AND '.join(clauses)} " if clauses else ""
     with connect(db_path) as connection:
         rows = connection.execute(
-            "SELECT c.id, c.doc_id, c.chunk_index, c.content, c.page, c.section, "
+            "SELECT c.id, c.doc_id, c.chunk_index, c.content, c.page, c.section, c.section_path, "
             "c.tokens_json, d.filename, d.department, d.classification, d.uploaded_by "
             "FROM chunks c JOIN documents d ON d.id = c.doc_id "
             f"{where}ORDER BY c.id",

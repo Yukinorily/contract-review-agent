@@ -1,6 +1,6 @@
 # 版本迭代路线图
 
-> 当前最新版本：**v1.3.0（正式版 + 故障助手 + 流程自动化 + P0 可靠性与安全基线）**；下方按版本从早到晚记录迭代历史与剩余待办。
+> 当前最新版本：**v1.4.0（+ P1 检索质量与评测）**；下方按版本从早到晚记录迭代历史与剩余待办。
 
 > 原则：每一版都能独立运行、可评测、可演示；优先补 JD 里权重最高但 v0.1 还缺的能力。
 > 参考仓库在项目根目录 `references/`（浅克隆），对应关系写在每一步里。
@@ -182,6 +182,21 @@
 - [ ] P1-1 reranker；P1-2 条款级分块与 Docling；P1-3 RAGAS/DeepEval/红队上 CI；P1-4 Agent 轨迹评测与 pass^k；P1-5 OTel GenAI（`gen_ai.*` span）与看板
 - [ ] P0 留下的增强：并行/子工作流节点、审批门提醒与升级、任务优先级/死信重放、SSO/OIDC/MFA、PostgresSaver 多机部署
 - [ ] P2：OWASP 自查与 Dual-LLM 隔离、真实遥测/工单接入、合规准备
+
+## v1.4 P1 检索质量与评测（2027-01-02 已完成）
+
+已完成（123 个 pytest，其中 `tests/test_p1_*.py` 16 个）：
+- [x] **P1-1 reranker**：`app/reranker.py`（DashScope `gte-rerank-v2` HTTP、新旧响应格式兼容、失败回退 RRF）；`retrieve()` 召回扩量到 `APP_RERANK_CANDIDATE_K` → 精排 → top_k；Agent `search_knowledge` 自动受益；真实 Key 冒烟通过（rerank_used=true，样例 top1 语义一致）
+- [x] **P1-2 结构感知分块**：Markdown/DOCX 标题栈 → `section_path` 面包屑，贯穿 chunks 表（迁移）、Qdrant payload、BM25 加权、引用展示；DOCX 表格独立小节带面包屑；本地库已重建（26/26 带面包屑）
+- [x] **P1-3 拒答 + 红队（部分）**：8 条零词面重叠拒答用例（`kind=refusal`，正确行为=检索为空）+ Recall@5/nDCG@10/p95 指标与门禁；`eval/redteam.json` 16 攻击 + 8 对照 + `run_redteam.py --gate` 进 CI（拦截率≥0.90、误拦截≤0.10）；修复两类护栏漏报
+- [x] **P1-4 轨迹不变量**：故障助手无运行时证据拒建单（`no_evidence`）、未知工具上报 `unknown_tool`、写操作必须 pending+确认（pytest 固化）
+- [x] **P1-5 OTel GenAI 追踪**：`app/tracing.py`（默认关、console/none 导出、`gen_ai.*` 语义约定、脱敏截断）；检索/精排/LLM/工具/工作流节点已埋点；health `tracing` 段；依赖 `opentelemetry-api/sdk>=1.28`
+
+仍待（P1 余量与 P2，见调研报告）：
+- [ ] golden RAG 集扩到 80–150 题（含答案层级标注）；RAGAS/DeepEval 生成质量评分与 CI 门禁；文档内嵌间接注入红队（检索内容投毒）
+- [ ] 本地/小型 cross-encoder 兜底（无 Key 时仍有精排）；OTLP 导出 + 自托管 Langfuse/Phoenix 看板与告警
+- [ ] 条款级父子块（小块检索、父块生成）；PDF 解析升级（Docling）与 OCR
+- [ ] 故障案例扩到 30–50（含级联）与 pass^k 稳定性门禁；真实遥测/工单接入（P2）
 
 ## 面试时应该能讲清的 6 件事
 

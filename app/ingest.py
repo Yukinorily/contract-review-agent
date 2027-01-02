@@ -59,6 +59,7 @@ def ingest_bytes(
                 page.text,
                 page=page.page,
                 section=page.section,
+                section_path=page.section_path,
                 chunk_size=settings.chunk_size,
                 overlap=settings.chunk_overlap,
             )
@@ -119,6 +120,7 @@ def ingest_bytes(
                 "content": draft.text,
                 "page": draft.page,
                 "section": draft.section,
+                "section_path": draft.section_path or "",
                 "char_count": len(draft.text),
                 "tokens": tokenize(draft.text),
             }
@@ -139,6 +141,7 @@ def ingest_bytes(
             "filename": document["filename"],
             "page": draft.page,
             "section": draft.section,
+            "section_path": draft.section_path or "",
             "department": department,
             "classification": classification,
         }

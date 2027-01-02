@@ -1,4 +1,4 @@
-"""FastAPI entrypoint for the enterprise knowledge base, contract review, incident copilot & workflow automation platform (v1.3).
+"""FastAPI entrypoint for the enterprise knowledge base, contract review, incident copilot & workflow automation platform (v1.4).
 
 v1.0: local login + RBAC, document/contract department & classification ACL
 enforced in both Qdrant and BM25 retrieval, guardrails, rate limiting, daily
@@ -23,7 +23,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import contracts as contract_service
-from . import incident_data, incident_service, job_handlers, observability, security, store, workflow_service
+from . import incident_data, incident_service, job_handlers, observability, security, store, tracing, workflow_service
+from . import reranker as rerank_service
 from .agent_service import resume_after_confirmation, run_agent
 from .config import Settings
 from .embeddings import EmbeddingError, build_embedding_provider
@@ -167,14 +168,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="企业知识库、合同审核与故障助手平台",
         description=(
-            "企业知识库、LangGraph Agent、合同审核、故障响应 Copilot 与流程自动化平台 v1.3.0：本地登录/RBAC（含法务复核角色）、Cookie 会话 + CSRF、"
+            "企业知识库、LangGraph Agent、合同审核、故障响应 Copilot 与流程自动化平台 v1.4.0：本地登录/RBAC（含法务复核角色）、Cookie 会话 + CSRF、"
             "文档与合同部门/密级过滤、工具授权与人工确认、多轮会话、SSE 流式回答、合同条款解析与规则审查、"
             "可执行修订与 Word 修订稿导出、独立校验、PII 脱敏、异步审查任务、版本对比与规则统计；"
             "故障助手提供指标/日志/变更/Runbook 证据收集、结构化诊断与证据校验、故障工单人工确认和复盘导出；"
             "流程自动化提供 YAML/JSON DAG 工作流引擎：拓扑排序、条件分支、重试与幂等键、人工审批门挂起/恢复（TTL）、节点超时、崩溃恢复、步骤快照与事件日志；" 
-            "v1.3 增加持久化任务队列与独立 worker、LangGraph 持久化检查点、账号安全基线与日志脱敏。"
+            "v1.4 增加交叉编码重排序（可选 DashScope gte-rerank）、结构感知分块（章节面包屑）、拒答/红队评测门禁、Agent 轨迹不变量与 OTel GenAI 追踪；v1.3 含持久化任务队列、LangGraph 检查点、账号安全基线与日志脱敏。"
         ),
-        version="1.3.0",
+        version="1.4.0",
     )
     app.state.settings = settings
     app.state.provider = provider
@@ -523,7 +524,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         status = index_status(settings, provider, vector_store)
         return {
             "status": "ok",
-            "version": "1.3.0",
+            "version": "1.4.0",
             "llm_configured": settings.llm_enabled,
             "llm_model": settings.llm_model if settings.llm_enabled else None,
             "prompt_version": observability.active_prompt_version(settings),
@@ -612,7 +613,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "dim": status["embedding_dim"],
                 "startup": index_info,
             },
-            "retrieval": "hybrid_rrf(bm25 + qdrant cosine) + acl_filter + vector/BM25 thresholds",
+            "retrieval": "hybrid_rrf(bm25 + qdrant cosine) + acl_filter + thresholds + optional cross-encoder rerank",
+            "rerank": {
+                "provider": settings.rerank_provider,
+                "resolved_provider": rerank_service.build_reranker(settings).name,
+                "model": settings.rerank_model,
+                "candidate_k": settings.rerank_candidate_k,
+                "fallback": "RRF order on error/missing key",
+            },
+            "tracing": tracing.health_info(settings),
             "streaming": "sse:/api/query/stream",
             "contract_review": {
                 "enabled": True,

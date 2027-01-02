@@ -19,7 +19,7 @@ from typing import Any, Callable, TypedDict
 import httpx
 from langgraph.graph import END, START, StateGraph
 
-from . import checkpointing, incident_data, observability, security, store
+from . import checkpointing, incident_data, observability, security, store, tracing
 from .agent_service import call_llm_with_tools
 from .config import Settings
 from .contracts import parse_review_json
@@ -533,22 +533,31 @@ def format_diagnosis_answer(
 
 
 def _post_json_chat(settings: Settings, system_prompt: str, user_content: str) -> tuple[str, dict]:
-    response = httpx.post(
-        f"{settings.llm_base_url}/chat/completions",
-        headers={
-            "Authorization": f"Bearer {settings.llm_api_key}",
-            "Content-Type": "application/json",
+    with tracing.span(
+        settings,
+        "gen_ai.chat",
+        {
+            "gen_ai.system": "openai_compatible",
+            "gen_ai.request.model": settings.llm_model,
+            "gen_ai.operation.name": "incident_diagnosis",
         },
-        json={
-            "model": settings.llm_model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_content},
-            ],
-            "temperature": 0.1,
-        },
-        timeout=settings.llm_timeout,
-    )
+    ):
+        response = httpx.post(
+            f"{settings.llm_base_url}/chat/completions",
+            headers={
+                "Authorization": f"Bearer {settings.llm_api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": settings.llm_model,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content},
+                ],
+                "temperature": 0.1,
+            },
+            timeout=settings.llm_timeout,
+        )
     if response.status_code >= 400:
         detail = response.text[:200].replace("\n", " ").strip()
         raise RuntimeError(f"诊断 LLM 返回 {response.status_code}：{detail}")
@@ -1026,6 +1035,16 @@ def build_incident_graph(
                 except ValueError as exc:
                     tool_result(f"参数校验失败：{exc}")
                     trace.append({"tool": name, "status": "invalid_args", "args": arguments, "error": str(exc)})
+                    continue
+                # P1-4 trajectory invariant: no ticket proposal without runtime
+                # evidence (health metrics / ERROR logs / recent changes). This
+                # prevents the model from opening incidents on bare assertions.
+                if not any(item.get("type") in {"metrics", "logs", "changes"} for item in evidence):
+                    tool_result(
+                        "当前没有任何运行时证据（健康指标 / ERROR 日志 / 最近变更）。"
+                        "请先调用取证工具收集证据，再创建工单。"
+                    )
+                    trace.append({"tool": name, "status": "no_evidence", "args": normalized})
                     continue
                 if security.is_anonymous(user):
                     department = "engineering"

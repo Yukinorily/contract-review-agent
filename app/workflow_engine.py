@@ -37,7 +37,7 @@ from typing import Any, Callable
 
 import yaml
 
-from . import store
+from . import store, tracing
 from .config import Settings
 
 TERMINAL_RUN_STATUSES = {"completed", "failed", "rejected", "cancelled"}
@@ -910,7 +910,18 @@ class WorkflowEngine:
             try:
                 if handler is None:
                     raise WorkflowError(f"未注册的节点处理器: {handler_name or '(empty)'}")
-                output = _call_with_timeout(handler, context, node.get("timeout_seconds") or 0)
+                with tracing.span(
+                    self.settings,
+                    "workflow.node",
+                    {
+                        "wf.run_id": run_id,
+                        "wf.node": node["id"],
+                        "wf.node_type": node_type,
+                        "wf.attempt": attempts,
+                        "wf.idempotency_key": idempotency_key,
+                    },
+                ):
+                    output = _call_with_timeout(handler, context, node.get("timeout_seconds") or 0)
                 if output is None:
                     output = {}
                 if not isinstance(output, dict):

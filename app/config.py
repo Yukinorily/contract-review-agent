@@ -96,6 +96,17 @@ class Settings:
     vector_score_threshold: float | None = None
     bm25_score_threshold: float = 0.0
     qdrant_candidate_k: int = 20
+    # rerank (v1.4 P1-1): cross-encoder精排，auto=有 Key 走 DashScope gte-rerank，否则关闭
+    rerank_provider: str = "auto"  # auto | none | dashscope
+    rerank_model: str = "gte-rerank-v2"
+    rerank_api_key: str = ""
+    rerank_base_url: str = "https://dashscope.aliyuncs.com"
+    rerank_candidate_k: int = 20
+    rerank_timeout: float = 10.0
+    # tracing (v1.4 P1-5): OTel spans with gen_ai.* semantic conventions (default off)
+    otel_enabled: bool = False
+    otel_exporter: str = "none"  # none | console
+    otel_service_name: str = "contract-review-agent"
     # agent / workflow
     agent_max_steps: int = 6
     agent_max_tool_calls: int = 8
@@ -197,6 +208,17 @@ class Settings:
             vector_score_threshold=_env_optional_float("APP_VECTOR_SCORE_THRESHOLD"),
             bm25_score_threshold=max(0.0, _env_float("APP_BM25_SCORE_THRESHOLD", 0.0)),
             qdrant_candidate_k=max(5, _env_int("APP_QDRANT_CANDIDATE_K", 20)),
+            rerank_provider=os.getenv("APP_RERANK_PROVIDER", "auto").strip().lower() or "auto",
+            rerank_model=os.getenv("APP_RERANK_MODEL", "gte-rerank-v2").strip() or "gte-rerank-v2",
+            rerank_api_key=os.getenv("APP_RERANK_API_KEY", "") or llm_api_key,
+            rerank_base_url=os.getenv("APP_RERANK_BASE_URL", "https://dashscope.aliyuncs.com").strip().rstrip("/")
+            or "https://dashscope.aliyuncs.com",
+            rerank_candidate_k=max(5, _env_int("APP_RERANK_CANDIDATE_K", 20)),
+            rerank_timeout=max(2.0, _env_float("APP_RERANK_TIMEOUT", 10.0)),
+            otel_enabled=_env_bool("APP_OTEL_ENABLED", False),
+            otel_exporter=os.getenv("APP_OTEL_EXPORTER", "none").strip().lower() or "none",
+            otel_service_name=os.getenv("APP_OTEL_SERVICE_NAME", "contract-review-agent").strip()
+            or "contract-review-agent",
             agent_max_steps=max(1, min(12, _env_int("APP_AGENT_MAX_STEPS", 6))),
             agent_max_tool_calls=max(1, min(20, _env_int("APP_AGENT_MAX_TOOL_CALLS", 8))),
             pending_ttl_seconds=max(30, _env_int("APP_PENDING_TTL_SECONDS", 600)),

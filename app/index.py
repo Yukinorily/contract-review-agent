@@ -39,6 +39,7 @@ def chunk_payload(chunk: dict) -> dict:
         "filename": chunk["filename"],
         "page": chunk.get("page"),
         "section": chunk.get("section"),
+        "section_path": chunk.get("section_path") or "",
         "department": chunk.get("department") or "general",
         "classification": chunk.get("classification") or "internal",
     }

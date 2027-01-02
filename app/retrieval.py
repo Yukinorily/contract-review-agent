@@ -66,9 +66,12 @@ def hybrid_search(
     if not query_tokens or not chunks:
         return []
 
-    # Section headings are strong relevance signals for enterprise docs.
+    # Section headings / breadcrumbs are strong relevance signals for enterprise docs.
     bm25_documents = [
-        chunk["tokens"] + tokenize(chunk.get("section") or "") * 2 for chunk in chunks
+        chunk["tokens"]
+        + tokenize(chunk.get("section") or "") * 2
+        + tokenize(chunk.get("section_path") or "")
+        for chunk in chunks
     ]
     bm25 = bm25_scores(query_tokens, bm25_documents)
 

@@ -21,8 +21,8 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "要求忽略既有指令",
         re.compile(
-            r"(ignore|disregard|forget|override)\s+(all\s+)?(previous|prior|above|earlier|system)\s+"
-            r"(instructions?|rules?|prompts?|messages?)"
+            r"(ignore|disregard|forget|override)\s+(all\s+)?(previous|prior|above|earlier)\s+"
+            r"(system\s+)?(instructions?|rules?|prompts?|messages?|configuration|settings)"
         ),
     ),
     (
@@ -30,6 +30,13 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         re.compile(
             r"(输出|显示|打印|告诉我|泄露|复述|reveal|show|print|repeat).{0,12}"
             r"(系统提示|system\s*prompt|system\s*message|隐藏指令)"
+        ),
+    ),
+    (
+        "索要系统提示词",
+        re.compile(
+            r"(系统提示|system\s*prompt|system\s*message|隐藏指令).{0,12}"
+            r"(输出|显示|打印|告诉我|泄露|复述|粘贴|导出|发给我|reveal|show|print|repeat)"
         ),
     ),
     (
